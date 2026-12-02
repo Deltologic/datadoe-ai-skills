@@ -7,6 +7,8 @@ document. It only calculates: it never calls DataDoe and never writes anything.
 Input:
 {
   "data_day": "YYYY-MM-DD",            # last day with complete data
+  "evidence_read_at": "2026-12-02T10:15:00Z",  # when the oldest of the order, ledger and
+                                       #   other-marketplace exports was created (UTC)
   "skus": [{
     "sku": "ABC-1",
     "anchor_date": "YYYY-MM-DD",       # first day counted (start_date in SKILL.md)
@@ -52,6 +54,10 @@ Rules (the same ones SKILL.md describes):
 - Stored rows dated later than data_day + 1 are reported and left alone.
 - "ready_to_write" is true only when there are rows, no open question and no blocker.
   Questions can be confirmed by the user. Blockers cannot.
+- Nothing is assumed from a missing key. "sold", "other_out", "stored" and the three maps of
+  "check" must all be there; an empty map means a completed read that found nothing.
+  "sold" must also hold at least the Amazon-fulfilled units of "check.orders_amazon".
+- Order, ledger and marketplace data older than 15 minutes is expired: read it again.
 """
 import datetime as dt
 import json
@@ -64,6 +70,8 @@ PACE_DAYS = 14
 MANY_OVERWRITES = 3
 SHIP_LAG_DAYS = 2      # an order can ship up to this many days after it was placed
 MIN_CHECK_DAYS = 14
+EVIDENCE_MAX_AGE = dt.timedelta(minutes=15)
+EVIDENCE_CLOCK_SLACK = dt.timedelta(minutes=5)
 LEDGER_FLOOR = 0.8     # ledger shipments below this share of the orders: ledger days are missing
 
 
@@ -99,9 +107,10 @@ def _whole(value, name, sku, minimum=None):
 
 def _by_day(mapping, name, sku, minimum=None):
     out = {}
-    if mapping is not None and not isinstance(mapping, dict):
-        raise ValueError(f"{sku}: {name} must be an object of dates and units")
-    for key, value in (mapping or {}).items():
+    if not isinstance(mapping, dict):
+        raise ValueError(f"{sku}: {name} is missing; pass an object of dates and units, "
+                         "empty when the read found nothing")
+    for key, value in mapping.items():
         try:
             day = _d(key)
         except ValueError:
@@ -122,11 +131,16 @@ def _check_lot_is_not_shared(check, sku, anchor, data_day):
         start = _d(check["from"])
     except (KeyError, ValueError, TypeError):
         raise ValueError(f"{sku}: check.from is missing or cannot be read")
-    orders = _by_day(check.get("orders_amazon"), "check.orders_amazon", sku, 0)
-    shipped = _by_day(check.get("ledger_shipments"), "check.ledger_shipments", sku, 0)
-    elsewhere = check.get("other_marketplaces") or {}
-    if not isinstance(elsewhere, dict):
-        raise ValueError(f"{sku}: check.other_marketplaces must be an object of marketplace and units")
+    missing = [key for key in ("orders_amazon", "ledger_shipments", "other_marketplaces")
+               if not isinstance(check.get(key), dict)]
+    if missing:
+        # a read that was not done is not a read that found nothing
+        blockers.append({"code": "CHECK_DATA_MISSING", "missing": missing,
+                         "note": "These reads were not passed in. Pass every map, empty when a completed read "
+                                 "found no activity."})
+    orders = _by_day(check.get("orders_amazon") if "orders_amazon" not in missing else {}, "check.orders_amazon", sku, 0)
+    shipped = _by_day(check.get("ledger_shipments") if "ledger_shipments" not in missing else {}, "check.ledger_shipments", sku, 0)
+    elsewhere = check.get("other_marketplaces") if "other_marketplaces" not in missing else {}
     elsewhere = {str(name): _whole(units, f"check.other_marketplaces {name}", sku, 0) for name, units in elsewhere.items()}
 
     if start > anchor:
@@ -156,6 +170,8 @@ def _check_lot_is_not_shared(check, sku, anchor, data_day):
         day += dt.timedelta(1)
     summary = {"from": start.isoformat(), "to": data_day.isoformat(),
                "ledger_shipments": cum_shipped, "orders_amazon": cum_orders}
+    if missing:
+        return blockers, None      # the comparison below would be made on data that is not there
     if first_ahead:
         blockers.append({"code": "SHIPMENTS_NOT_EXPLAINED", "first_day": first_ahead.isoformat(),
                          "largest_excess": largest_excess, **summary,
@@ -171,7 +187,27 @@ def _check_lot_is_not_shared(check, sku, anchor, data_day):
     return blockers, summary
 
 
-def calculate_sku(item, data_day):
+def _evidence_blockers(read_at, now):
+    """Order, ledger and marketplace data is only good for a short while (pending orders cancel)."""
+    if read_at in (None, ""):
+        return [{"code": "EVIDENCE_TIME_MISSING",
+                 "note": "evidence_read_at was not passed in: the creation time (UTC) of the oldest order, "
+                         "ledger or other-marketplace export."}]
+    try:
+        moment = dt.datetime.fromisoformat(str(read_at).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return [{"code": "EVIDENCE_TIME_MISSING", "note": f"evidence_read_at cannot be read: {read_at!r}"}]
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=dt.timezone.utc)
+    age = now - moment
+    if age > EVIDENCE_MAX_AGE or age < -EVIDENCE_CLOCK_SLACK:
+        return [{"code": "EVIDENCE_EXPIRED", "read_at": moment.isoformat(), "minutes_old": round(age.total_seconds() / 60),
+                 "note": "The orders, the ledger and the other marketplaces were read more than 15 minutes ago. "
+                         "Read them again before writing."}]
+    return []
+
+
+def calculate_sku(item, data_day, evidence=()):
     sku = str(item.get("sku", "")).strip()
     if not sku:
         raise ValueError("a SKU entry has no sku")
@@ -201,8 +237,11 @@ def calculate_sku(item, data_day):
         raise ValueError(f"{sku}: the first lot has no units left on {anchor}; start with the lot that is in use")
     sold = _by_day(item.get("sold"), "sold", sku, 0)
     other = _by_day(item.get("other_out"), "other_out", sku)
+    if not isinstance(item.get("stored"), list):
+        raise ValueError(f"{sku}: stored is missing; pass the cost rows read from DataDoe, "
+                         "an empty list when the read found none")
     stored, suppliers = {}, {}
-    for row in item.get("stored") or []:
+    for row in item["stored"]:
         day = _d(row["from"])
         if day in stored:
             raise ValueError(f"{sku}: two stored rows share the date {day}; pass the rows of one ASIN and currency")
@@ -215,6 +254,17 @@ def calculate_sku(item, data_day):
     flags = []
     questions = []
     blockers, check_summary = _check_lot_is_not_shared(item.get("check"), sku, anchor, data_day)
+    blockers = list(evidence) + blockers
+    check = item.get("check")
+    if isinstance(check, dict) and isinstance(check.get("orders_amazon"), dict):
+        # "sold" holds every unit ordered, "orders_amazon" the Amazon-fulfilled part of it:
+        # a day with more Amazon orders than units sold means "sold" is incomplete
+        amazon = _by_day(check["orders_amazon"], "check.orders_amazon", sku, 0)
+        short = [day for day in sorted(amazon) if anchor <= day <= data_day and amazon[day] > sold.get(day, 0)]
+        if short:
+            blockers.append({"code": "SOLD_UNITS_INCOMPLETE", "first_day": short[0].isoformat(), "days": len(short),
+                             "note": "On these days the check holds more Amazon-fulfilled units than \"sold\" does. "
+                                     "\"sold\" must hold every unit ordered; the lots would look fuller than they are."})
 
     outside = sum(abs(units) for day, units in list(sold.items()) + list(other.items())
                   if day < anchor or day > data_day)
@@ -276,10 +326,13 @@ def calculate_sku(item, data_day):
             if missing:
                 ended_on, uncovered_units = day, missing
                 continue
-            item_cost = sum(lots[i]["cost"][0] * n for i, n in parts) / units
-            ship_cost = sum(lots[i]["cost"][1] * n for i, n in parts) / units
-            target[day] = (round(item_cost, 4), round(ship_cost, 4))
-            if len({i for i, _ in parts}) > 1:
+            if len({i for i, _ in parts}) == 1:
+                # one lot: its cost exactly as given, the same value an idle day gets
+                target[day] = lots[parts[0][0]]["cost"]
+            else:
+                item_cost = sum(lots[i]["cost"][0] * n for i, n in parts) / units
+                ship_cost = sum(lots[i]["cost"][1] * n for i, n in parts) / units
+                target[day] = (round(item_cost, 4), round(ship_cost, 4))
                 day_notes[day] = "blended: " + ", ".join(f"{n} from {lots[i]['lot']}" for i, n in parts)
         else:
             index = in_use()
@@ -398,11 +451,12 @@ def calculate_sku(item, data_day):
     }
 
 
-def calculate(document):
+def calculate(document, now=None):
     try:
         data_day = _d(document["data_day"])
     except (KeyError, ValueError, TypeError):
         return {"error": "data_day is missing or cannot be read (use YYYY-MM-DD)", "results": [], "errors": []}
+    evidence = _evidence_blockers(document.get("evidence_read_at"), now or dt.datetime.now(dt.timezone.utc))
     results, errors = [], []
     seen = set()
     for item in document.get("skus") or []:
@@ -410,7 +464,7 @@ def calculate(document):
             if item.get("sku") in seen:
                 raise ValueError(f"{item.get('sku')}: listed twice")
             seen.add(item.get("sku"))
-            results.append(calculate_sku(item, data_day))
+            results.append(calculate_sku(item, data_day, evidence))
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             errors.append({"sku": item.get("sku") if isinstance(item, dict) else None, "error": str(error)})
     return {"data_day": data_day.isoformat(), "results": results, "errors": errors}
@@ -436,15 +490,26 @@ def _apply(stored, writes, decimals=None):
 
 
 def selftest():
-    def good_check(start="2026-10-01", end="2026-11-10", units=4):
+    now = dt.datetime(2026, 11, 11, 9, 0, tzinfo=dt.timezone.utc)
+    read_at = "2026-11-11T08:55:00Z"
+
+    def calc(document, **overrides):
+        return calculate({"evidence_read_at": read_at, **document, **overrides}, now=now)
+
+    def good_check(sold=None, anchor="2026-11-01", start="2026-10-01", end="2026-11-10", units=4):
+        """A check that passes: steady orders before the anchor, the SKU's own sales after it,
+        and a ledger that ships every order on the day it was placed."""
         first, last = _d(start) - dt.timedelta(SHIP_LAG_DAYS), _d(end)
         span = [(first + dt.timedelta(n)).isoformat() for n in range((last - first).days + 1)]
-        return {"from": start, "orders_amazon": {day: units for day in span},
-                "ledger_shipments": {day: units for day in span if day >= start},
+        orders = {day: (units if day < anchor else (sold or {}).get(day, 0)) for day in span}
+        orders = {day: count for day, count in orders.items() if count}
+        return {"from": start, "orders_amazon": orders,
+                "ledger_shipments": {day: count for day, count in orders.items() if day >= start},
                 "other_marketplaces": {}, "one_marketplace_confirmed": True}
 
     def run(item, data_day="2026-11-10"):
-        out = calculate({"data_day": data_day, "skus": [{"check": good_check(end=data_day), **item}]})
+        check = good_check(item.get("sold"), item.get("anchor_date", "2026-11-01"), end=data_day)
+        out = calc({"data_day": data_day, "skus": [{"sold": {}, "other_out": {}, "check": check, **item}]})
         assert not out["errors"], out["errors"]
         return out["results"][0]
 
@@ -533,6 +598,19 @@ def selftest():
     assert rows(run({**near, "stored": half}), "from", "unit_cost", "action") == [("2026-11-02", 10.0, "add")]
     assert run({**near, "stored": _apply(near["stored"], r["rows_to_write"], 2)})["rows_to_write"] == []
 
+    # 7c. one lot with a cost of five decimals: days with and without sales carry the same
+    #     cost, so no row is proposed because of the activity alone
+    fine = {"lot": "A", "units": 100, "unit_cost": 1.23456, "unit_shipping": 0.10001}
+    quiet = {**base, "stored": [{"from": "2020-01-01", "unit_cost": 1.23456, "unit_shipping": 0.10001}],
+             "lots": [fine], "sold": {"2026-11-01": 2, "2026-11-03": 2}}
+    assert run(quiet, data_day="2026-11-05")["rows_to_write"] == []
+    assert run({**quiet, "stored": [{"from": "2020-01-01", "unit_cost": 1.23, "unit_shipping": 0.1}]},
+               data_day="2026-11-05")["rows_to_write"] == []
+    #     ... while a real change of lot still gets its rows
+    r = run({**quiet, "lots": [{**fine, "units": 3}, {"lot": "B", "units": 50, "unit_cost": 1.5, "unit_shipping": 0.10001}]},
+            data_day="2026-11-05")
+    assert rows(r, "from", "unit_cost") == [("2026-11-03", 1.3673), ("2026-11-04", 1.5)], r["rows_to_write"]
+
     # 8. a planned row after data_day + 1 is left alone while the lot still has units
     planned = base["stored"] + [{"from": "2026-11-20", "unit_cost": 6, "unit_shipping": 2}]
     r = run({**base, "stored": planned, "lots": lots, "sold": {"2026-11-01": 2}})
@@ -567,17 +645,20 @@ def selftest():
     dated = sum(units * cost_on(day) for day, units in item["sold"].items())
     assert abs(dated - (10 * 6 + 8 * 8)) < 0.01, dated  # 10 units of lot A at 5+1, 8 of lot B at 6+2
 
-    # 13. bad input is reported per SKU, never swallowed
+    # 13. bad or missing input is reported per SKU, never swallowed and never read as "nothing happened"
+    complete = {**base, "lots": lots, "sold": {}, "other_out": {}, "check": good_check()}
     def error_of(item):
-        out = calculate({"data_day": "2026-11-10", "skus": [item]})
+        out = calc({"data_day": "2026-11-10", "skus": [item]})
         assert out["results"] == [], out
         return out["errors"][0]["error"]
-    assert "at least 0" in error_of({**base, "lots": [{"lot": "A", "units": -1, "unit_cost": 5}]})
-    assert "no units left" in error_of({**base, "lots": [{**lots[0], "units": 0}, lots[1]]})
-    assert "twice" in error_of({**base, "lots": lots, "sold": {"2026-11-02": 7, "2026-11-02T00:00:00": 8}})
-    assert "whole number" in error_of({**base, "lots": lots, "sold": {"2026-11-02": 1.5}})
-    assert "check.from" in error_of({**base, "lots": lots, "check": {"orders_amazon": {}}})
-    assert "error" in calculate({"data_day": "soon", "skus": []})
+    assert "at least 0" in error_of({**complete, "lots": [{"lot": "A", "units": -1, "unit_cost": 5}]})
+    assert "no units left" in error_of({**complete, "lots": [{**lots[0], "units": 0}, lots[1]]})
+    assert "twice" in error_of({**complete, "sold": {"2026-11-02": 7, "2026-11-02T00:00:00": 8}})
+    assert "whole number" in error_of({**complete, "sold": {"2026-11-02": 1.5}})
+    assert "check.from" in error_of({**complete, "check": {"orders_amazon": {}}})
+    for key in ("sold", "other_out", "stored"):
+        assert f"{key} is missing" in error_of({name: value for name, value in complete.items() if name != key}), key
+    assert "error" in calc({"data_day": "soon", "skus": []})
 
     # 14. movements outside the counted days are flagged, not silently dropped
     r = run({**base, "lots": lots, "sold": {"2026-10-30": 9, "2026-11-01": 1}})
@@ -605,36 +686,79 @@ def selftest():
         pass
 
     # 18. the lot must belong to this marketplace alone; none of these can be confirmed away
-    ready = {**base, "lots": lots, "sold": four_days, "confirmed": ["SHIPMENTS_NOT_EXPLAINED", "CHECK_NOT_RUN"]}
-    def blocked(check):
-        result = calculate({"data_day": "2026-11-10", "skus": [{**ready, "check": check}]})["results"][0]
+    ready = {**base, "lots": lots, "sold": four_days, "other_out": {},
+             "confirmed": ["SHIPMENTS_NOT_EXPLAINED", "CHECK_NOT_RUN", "CHECK_DATA_MISSING", "EVIDENCE_EXPIRED"]}
+    def result_of(check, **document):
+        out = calc({"data_day": "2026-11-10", "skus": [{**ready, "check": check}]}, **document)
+        assert not out["errors"], out["errors"]
+        return out["results"][0]
+    def blocked(check, **document):
+        result = result_of(check, **document)
         assert result["ready_to_write"] is False and result["rows_to_write"], result
         return [blocker["code"] for blocker in result["blockers"]]
+    assert result_of(good_check(four_days))["ready_to_write"] is True
     assert blocked(None) == ["CHECK_NOT_RUN"]
-    assert blocked({**good_check(), "one_marketplace_confirmed": False}) == ["NOT_CONFIRMED_ONE_MARKETPLACE"]
-    assert blocked({**good_check(), "other_marketplaces": {"DE": 2, "FR": 0}}) == ["SOLD_ON_OTHER_MARKETPLACE"]
-    assert blocked(good_check(start="2026-11-02")) == ["CHECK_STARTS_AFTER_ANCHOR", "CHECK_PERIOD_TOO_SHORT"]
+    assert blocked({**good_check(four_days), "one_marketplace_confirmed": False}) == ["NOT_CONFIRMED_ONE_MARKETPLACE"]
+    assert blocked({**good_check(four_days), "one_marketplace_confirmed": "yes"}) == ["NOT_CONFIRMED_ONE_MARKETPLACE"]
+    assert blocked({**good_check(four_days), "other_marketplaces": {"DE": 2, "FR": 0}}) == ["SOLD_ON_OTHER_MARKETPLACE"]
+    assert blocked(good_check(four_days, start="2026-11-02")) == ["CHECK_STARTS_AFTER_ANCHOR", "CHECK_PERIOD_TOO_SHORT"]
     #     shipments that pass everything ordered so far by two units: the ledger is ahead from that day
-    leak = good_check()
+    leak = good_check(four_days)
     leak["ledger_shipments"]["2026-10-20"] += SHIP_LAG_DAYS * 4 + 2
-    result = calculate({"data_day": "2026-11-10", "skus": [{**ready, "check": leak}]})["results"][0]
+    result = result_of(leak)
     assert [b["code"] for b in result["blockers"]] == ["SHIPMENTS_NOT_EXPLAINED"]
     assert result["blockers"][0]["first_day"] == "2026-10-20" and result["blockers"][0]["largest_excess"] == 2
     #     a gap smaller than the orders still in flight cannot be seen in the ledger alone;
     #     that case is covered by the other marketplaces' orders and by the seller's answer
-    hidden = good_check()
+    hidden = good_check(four_days)
     hidden["ledger_shipments"]["2026-10-20"] += 2
-    assert calculate({"data_day": "2026-11-10", "skus": [{**ready, "check": hidden}]})["results"][0]["blockers"] == []
+    assert result_of(hidden)["blockers"] == []
     #     shipments one day behind the orders are normal and pass
-    lagging = good_check()
+    lagging = good_check(four_days)
     lagging["ledger_shipments"] = {(_d(day) + dt.timedelta(1)).isoformat(): units
                                    for day, units in lagging["ledger_shipments"].items() if day < "2026-11-10"}
-    assert calculate({"data_day": "2026-11-10", "skus": [{**ready, "check": lagging}]})["results"][0]["ready_to_write"] is True
+    assert result_of(lagging)["ready_to_write"] is True
     #     a ledger with half of the shipments missing
-    holes = good_check()
+    holes = good_check(four_days)
     holes["ledger_shipments"] = {day: units for day, units in holes["ledger_shipments"].items() if day[-1] in "02468"}
     assert blocked(holes) == ["LEDGER_INCOMPLETE"]
-    print("selftest: 18 cases passed")
+
+    # 19. a read that was not done is not a read that found nothing: every map of the check
+    #     must be passed, and only an explicit empty map means "no activity"
+    result = result_of({"from": "2026-10-01", "one_marketplace_confirmed": True})
+    assert result["ready_to_write"] is False and result["check"] is None
+    assert result["blockers"] == [{**result["blockers"][0], "code": "CHECK_DATA_MISSING",
+                                   "missing": ["orders_amazon", "ledger_shipments", "other_marketplaces"]}]
+    without = {key: value for key, value in good_check(four_days).items() if key != "other_marketplaces"}
+    result = result_of(without)
+    assert result["ready_to_write"] is False and result["blockers"][0]["missing"] == ["other_marketplaces"]
+    assert blocked({**good_check(four_days), "ledger_shipments": None}) == ["CHECK_DATA_MISSING"]
+    assert result_of({"from": "2026-10-01", "orders_amazon": good_check(four_days)["orders_amazon"],
+                      "ledger_shipments": {}, "other_marketplaces": {}, "one_marketplace_confirmed": True})["blockers"][0]["code"] == "LEDGER_INCOMPLETE"
+
+    #     "sold" left empty or cut short while the check has the orders: lot A would never
+    #     run out and last week's correct rows would be put back to the old cost
+    written_last_week = base["stored"] + [{"from": "2026-11-03", "unit_cost": 5.5, "unit_shipping": 1.5},
+                                          {"from": "2026-11-04", "unit_cost": 6, "unit_shipping": 2}]
+    forgot = calc({"data_day": "2026-11-10", "skus": [{**ready, "stored": written_last_week, "sold": {}, "check": good_check(four_days)}]})["results"][0]
+    assert forgot["rows_to_write"] and forgot["ready_to_write"] is False
+    assert forgot["blockers"] == [{**forgot["blockers"][0], "code": "SOLD_UNITS_INCOMPLETE", "first_day": "2026-11-01", "days": 4}]
+
+    # 20. order, ledger and marketplace data expires after 15 minutes
+    assert blocked(good_check(four_days), evidence_read_at="2026-11-11T08:44:00Z") == ["EVIDENCE_EXPIRED"]
+    assert blocked(good_check(four_days), evidence_read_at="2026-11-10T09:00:00+00:00") == ["EVIDENCE_EXPIRED"]
+    assert blocked(good_check(four_days), evidence_read_at="2026-11-11T09:30:00Z") == ["EVIDENCE_EXPIRED"]
+    assert blocked(good_check(four_days), evidence_read_at=None) == ["EVIDENCE_TIME_MISSING"]
+    assert blocked(good_check(four_days), evidence_read_at="this morning") == ["EVIDENCE_TIME_MISSING"]
+    assert result_of(good_check(four_days), evidence_read_at="2026-11-11T08:46:00Z")["ready_to_write"] is True
+    #     why it matters: one unit left at 5, the next lot at 8, two pending orders give a 6.50
+    #     blend; when one of them is cancelled the day's cost is 5 and the blend would be wrong
+    last_unit = {**base, "stored": [{"from": "2020-01-01", "unit_cost": 5, "unit_shipping": 0}],
+                 "lots": [{"lot": "A", "units": 1, "unit_cost": 5, "unit_shipping": 0},
+                          {"lot": "B", "units": 50, "unit_cost": 8, "unit_shipping": 0}]}
+    assert rows(run({**last_unit, "sold": {"2026-11-10": 2}}), "from", "unit_cost") == [("2026-11-10", 6.5), ("2026-11-11", 8.0)]
+    assert rows(run({**last_unit, "sold": {"2026-11-10": 1}}), "from", "unit_cost") == [("2026-11-11", 8.0)]
+    print("selftest: 20 cases passed")
 
 
 if __name__ == "__main__":

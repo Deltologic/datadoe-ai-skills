@@ -216,14 +216,23 @@ Say these when they apply to the account in front of you, not as a list in every
   the whole account. This skill corrects a row by overwriting it.
 - **Calculator:** `scripts/fifo_lot_costs.py` in this skill's folder (Python 3, no
   packages) does step 9; `--selftest` runs its own checks. Its input is one JSON file:
-  `{ "data_day": "YYYY-MM-DD", "skus": [ { "sku", "anchor_date", "lots": [ { "lot",
-  "units", "unit_cost", "unit_shipping" } ], "sold": { "YYYY-MM-DD": units }, "other_out":
-  { "YYYY-MM-DD": units }, "stored": [ { "from", "unit_cost", "unit_shipping", "supplier" }
-  ], "confirmed": [], "check": { "from", "orders_amazon": { "YYYY-MM-DD": units },
-  "ledger_shipments": { "YYYY-MM-DD": units }, "other_marketplaces": { "DE": units },
-  "one_marketplace_confirmed": true } } ] }`. Use it whenever you can run code. If you
-  cannot, follow the rules in "The framework" and in step 9 by hand, one SKU at a time, and
-  say that the numbers were worked out without the calculator.
+  `{ "data_day": "YYYY-MM-DD", "evidence_read_at": "2026-03-28T08:05:00Z", "skus": [ {
+  "sku", "anchor_date", "lots": [ { "lot", "units", "unit_cost", "unit_shipping" } ],
+  "sold": { "YYYY-MM-DD": units }, "other_out": { "YYYY-MM-DD": units }, "stored": [ {
+  "from", "unit_cost", "unit_shipping", "supplier" } ], "confirmed": [], "check": { "from",
+  "orders_amazon": { "YYYY-MM-DD": units }, "ledger_shipments": { "YYYY-MM-DD": units },
+  "other_marketplaces": { "DE": units }, "one_marketplace_confirmed": true } } ] }`. Use it
+  whenever you can run code. If you cannot, follow the rules in "The framework" and in step
+  9 by hand, one SKU at a time, and say that the numbers were worked out without the
+  calculator.
+- **Nothing is assumed from a missing key.** `sold`, `other_out`, `stored` and the three
+  maps of `check` must all be passed. An empty map or list means a read that was completed
+  and found nothing; a read that was not done is left out, and the calculator then refuses
+  the SKU or blocks its write. Never fill a map with `{}` to get past a read you skipped.
+- **Order, ledger and marketplace data is good for 15 minutes.** A pending order can be
+  cancelled and a late shipment can land. `evidence_read_at` is the UTC time just before
+  the first export of steps 6 to 8 was started; the calculator blocks every write once
+  that is more than 15 minutes ago.
 - **Access:** reading needs nothing special. `cogs_upsert` changes costs stored in DataDoe,
   not anything on Amazon. Backdated rows restate past profit: that is the point of the
   skill, and the preview says by about how much.
@@ -282,6 +291,8 @@ Say these when they apply to the account in front of you, not as a list in every
      period on (off-Amazon lines included);
    - keep the merchant-fulfilled and the off-Amazon units as separate totals for the
      report, and note the ASINs the SKU was sold under (ignore empty ones).
+   Note the UTC time just before this export starts: it is `evidence_read_at`. A SKU
+   without a row gets an empty map; a SKU whose export failed or was cut off gets none.
 7. **Ledger movements.** Export `amazon_fba_ledger_details`, `from` = the earliest check
    period start, `to` = data day, `msku in (...)`, `disposition = SELLABLE`, `event_type
    in` the value `Shipments,CustomerReturns,VendorReturns,Adjustments`, `groupBy ["date",
@@ -304,7 +315,9 @@ Say these when they apply to the account in front of you, not as a list in every
    seller's rows give its `regional_account_id`. Per SKU, `other_marketplaces` = the units
    on rows of another seller with the same `regional_account_id`, by marketplace. If the
    selected seller's rows have no `regional_account_id`, count every other seller's units
-   of that SKU. No other seller accounts: `other_marketplaces` is empty.
+   of that SKU. `other_marketplaces` is an empty map only when this export ran and found
+   nothing, or when step 1 showed that the organization has no other seller account. If
+   the export failed, leave the map out: the SKU is then blocked.
 
 ### Phase 2 - Check, then calculate
 
@@ -318,7 +331,9 @@ Say these when they apply to the account in front of you, not as a list in every
    `stored` = the SKU's rows from step 5 as `from`, `unit_cost`, `unit_shipping`,
    `supplier`, and `check` = `from` (the start of its check period), `orders_amazon`,
    `ledger_shipments`, `other_marketplaces`, `one_marketplace_confirmed` (true only after a
-   clear "no" in step 2). Run `scripts/fifo_lot_costs.py`. Before using the result, check
+   clear "no" in step 2); at the top `evidence_read_at` from step 6. Run
+   `scripts/fifo_lot_costs.py`. A SKU in `errors` has no result and is not written: fix its
+   input, do not work around it. Before using the result, check
    that `units_sold` equals the units counted in step 6 from `start_date` to the data day;
    a flag `UNITS_OUTSIDE_COUNTED_DAYS` means dates outside that range were passed in.
    Read from the result: per lot the units left and the day it ran out; `rows_to_write`
@@ -335,7 +350,13 @@ Say these when they apply to the account in front of you, not as a list in every
      DataDoe does not see, or the orders are incomplete), `NOT_CONFIRMED_ONE_MARKETPLACE`,
      `LEDGER_INCOMPLETE` (far fewer shipments in the ledger than orders: ledger days are
      missing), `CHECK_PERIOD_TOO_SHORT` (fewer than 14 days to compare; the ledger is still
-     loading), `CHECK_STARTS_AFTER_ANCHOR`, `CHECK_NOT_RUN`.
+     loading), `CHECK_STARTS_AFTER_ANCHOR`, `CHECK_NOT_RUN`, `CHECK_DATA_MISSING` (one of
+     the three reads was not passed in - run it, do not pass an empty map instead),
+     `SOLD_UNITS_INCOMPLETE` (on some day `sold` holds fewer units than the
+     Amazon-fulfilled orders of the check - `sold` was cut short, build it again from step
+     6), `EVIDENCE_EXPIRED` and `EVIDENCE_TIME_MISSING` (the orders, the ledger and the
+     other marketplaces were read more than 15 minutes ago, or the time is unknown - repeat
+     steps 4 and 6 to 8).
    - Flag `LOTS_EXHAUSTED`: the lots are used up - the list is missing the next lot. No
      row is proposed from that day on and the stored rows there are left alone. Show the
      day and ask for the next lot. Rows before that day are still valid.
@@ -359,19 +380,26 @@ Say these when they apply to the account in front of you, not as a list in every
     that those days had no cost at all, so the whole amount is new; pending and off-Amazon
     units are in the figure, DataDoe's profit tables add them when they ship or not at
     all). Mark a change dated in the last 3 days as provisional: a pending order can still
-    be cancelled, and the next run then moves the date. End with the line that asks for
-    `apply`, counting only the rows of the ready SKUs. If nothing differs, say that the
-    stored costs already match the lots and stop.
+    be cancelled, and the next run then moves the date. Say when the data was read and that
+    an `apply` later than 15 minutes after it reads everything again first. End with the
+    line that asks for `apply`, counting only the rows of the ready SKUs. If nothing
+    differs, say that the stored costs already match the lots and stop.
 
 ### Phase 4 - Apply (only after `apply`)
 
 11. On the word `apply`:
-    - **Read the stored costs again first, every time** (step 5, a fresh export) and run
-      the calculator again with them. Compare with the preview the user approved: the same
-      rows (date, costs, add or overwrite), the same values they replace and the same
-      supplier names. Anything different means a cost was edited in DataDoe after the
-      preview: show the new preview, say what changed, and wait for a new `apply`. If the
-      lots changed since the preview, start again from step 2.
+    - **Read the stored costs again first, every time** (step 5, a fresh export).
+    - **Read the orders, the ledger and the other marketplaces again when they are older
+      than 15 minutes or the day has changed** (steps 4 and 6 to 8, with a new
+      `evidence_read_at`). An approval given the next morning is an approval of
+      yesterday's counts: a pending order may have been cancelled since, and a blended
+      cost built on it would be wrong.
+    - Run the calculator again and compare with the preview the user approved: the same
+      SKUs ready, the same rows (date, costs, add or overwrite), the same values they
+      replace and the same supplier names. Anything different - a row, a blocker, a
+      question, the data day - means the plan the user approved no longer holds: show the
+      new preview, say what changed, and wait for a new `apply`. If the lots changed since
+      the preview, start again from step 2.
     - Only an unchanged plan is written: call `cogs_upsert` for the ready SKUs,
       `accountType: "SELLER"`, `asin` from step 9, `costCurrency` = the marketplace
       currency, `itemSupplierName` per row as the Configuration says.
@@ -380,15 +408,20 @@ Say these when they apply to the account in front of you, not as a list in every
       at most 25 rows. A SKU with more than 25 rows gets calls of its own, oldest dates
       first.
     - The user can leave out a whole SKU, never single rows of a SKU.
-    - On HTTP 429 wait for the `Retry-After` time and send the same call again. On a clear
-      rejection (an error that names the problem) stop, show the message, and say which
-      SKUs are stored and which are not.
+    - Send the calls one after another, never in parallel. On HTTP 429 nothing of that
+      call was stored: wait for the `Retry-After` time and send the same call once more; a
+      second 429 ends the run for the SKUs that are left. On a clear rejection (an error
+      that names the problem) stop, show the message, and say which SKUs are stored and
+      which are not.
     - **A call with no clear answer** (a timeout, a lost connection, an error that does not
-      say the rows were rejected) may or may not have been stored. Do not report it as
-      failed and do not send it again blindly: read the stored costs fresh and compare the
-      rows of that call. All there: it was stored. None there: it was not; send it once
-      more. If the read fails too, name the call's SKUs as **not verified** and stop - no
-      later call of those SKUs goes out before their state is known.
+      say the rows were rejected) may still be running. Never send it again on your own: a
+      second request is a second write and is charged again, and a read made right after
+      the timeout can come back empty while the first write is still on its way. Read the
+      stored costs fresh and compare the rows of that call. All there: it was stored.
+      Anything else - none, some, or a failed read: report the call's SKUs as **not
+      verified**, say which rows are missing right now, and stop. No later call of those
+      SKUs goes out. The seller asks for the lot costs again in a few minutes: the fresh
+      preview then shows whatever is still missing, and a new `apply` writes it.
     - For a SKU that was only partly stored (more than 25 rows), say that its costs after
       the last stored date are wrong until the rest is written.
 12. **Check what was stored.** Read the stored costs again as in step 5 (a fresh export
@@ -501,10 +534,15 @@ stays.
   the last lot ran out alone?
 - Did I keep SKUs with an open question out of the write and out of the row count?
 - Did I show every row before writing, and write only after the word `apply`?
-- Right before writing, did I read the stored costs again and find the plan unchanged?
+- Right before writing, did I read the stored costs again - and the orders, the ledger and
+  the other marketplaces too when they were older than 15 minutes - and find the plan
+  unchanged?
+- Did I pass every map the calculator needs, with an empty map only for a read that ran
+  and found nothing?
 - After writing, did a second run of the calculation with freshly read costs propose
   nothing?
-- For a call without a clear answer, did I read back before calling it stored or failed?
+- For a call without a clear answer, did I read back, report it as not verified unless
+  every row was there, and send nothing again on my own?
 - Did I avoid `cogs_delete` entirely?
 
 ## Common mistakes
@@ -539,8 +577,13 @@ stays.
   An edit made in DataDoe in between is overwritten unseen.
 - Reporting a row as "not stored" because 6.3867 reads back as 6.39. Exports show two
   decimals.
-- Sending a call again after a timeout without reading back, or calling it failed. It may
-  have been stored.
+- Sending a call again after a timeout, even after a read that came back empty. The first
+  write may still land, and the second request is charged again. Report it as not
+  verified and let the next preview pick up what is missing.
+- Writing on an `apply` that comes hours after the preview without reading the orders
+  again. A pending order that was cancelled in between changes the blended cost.
+- Passing an empty map for a read that was skipped or failed. Empty means "looked and
+  found nothing"; the calculator cannot tell the difference, so only you can.
 - Running this next to another process that writes costs for the same SKU. Each run
   overwrites the other's rows. One writer per SKU.
 
