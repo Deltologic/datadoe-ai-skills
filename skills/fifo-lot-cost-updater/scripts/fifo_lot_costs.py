@@ -20,9 +20,18 @@ Input:
     "other_out": {"YYYY-MM-DD": 2},    # net units that left sellable stock for another reason
                                        #   (+ removed / lost / damaged, - returned or found)
     "stored": [                        # cost rows already in DataDoe for this SKU and ASIN
-      {"from": "YYYY-MM-DD", "unit_cost": 5.10, "unit_shipping": 3.40}
+      {"from": "YYYY-MM-DD", "unit_cost": 5.10, "unit_shipping": 3.40, "supplier": "Acme"}
     ],
-    "confirmed": []                    # question codes the user has answered with "yes"
+    "confirmed": [],                   # question codes the user has answered with "yes"
+    "check": {                         # is the lot used by this marketplace only?
+      "from": "YYYY-MM-DD",            #   first day of the check period, on or before anchor_date
+      "orders_amazon": {"YYYY-MM-DD": 4},     # Amazon-fulfilled units of this marketplace by order
+                                              #   date, cancelled lines left out, starting 2 days
+                                              #   before "from"
+      "ledger_shipments": {"YYYY-MM-DD": 4},  # units shipped per day (positive), all countries
+      "other_marketplaces": {"DE": 0},        # units ordered on other marketplaces of the account
+      "one_marketplace_confirmed": true       # the seller said the SKU is sold here only
+    }
   }]
 }
 
@@ -33,32 +42,38 @@ Rules (the same ones SKILL.md describes):
 - The cost of a day with sales is the average cost of the units sold that day (so a day that
   uses two lots gets a blended cost, written with 4 decimals). A day without sales takes the
   cost of the lot the next unit would come from.
-- A cost row is needed on every day whose cost differs from the cost DataDoe would apply
-  that day. Costs are compared to the cent, because DataDoe exports show two decimals. A
-  stored row on a counted day with a different cost is overwritten. Nothing is ever deleted.
+- When the last lot is used up, the days after it are not judged: no row is proposed there
+  and the stored rows there are left alone, until the next lot is added.
+- A dated row must exist on every day on which the lots change the cost (the changeover day
+  and the day after a blended day), whatever the difference in cost.
+- A stored row is compared with the cost the lots give for its date to the cent, because
+  DataDoe exports show two decimals. A stored row with a different cost is overwritten and
+  keeps its own supplier name. Nothing is ever deleted.
 - Stored rows dated later than data_day + 1 are reported and left alone.
-- When more units left than the lots hold, the days from that day on are not judged: no row
-  is proposed there and the stored rows there are left alone, until the next lot is added.
-
-Output per SKU: "rows_to_write", "ready_to_write" (false while a question is open),
-"questions", "flags", the lots, the cost change and a projection.
+- "ready_to_write" is true only when there are rows, no open question and no blocker.
+  Questions can be confirmed by the user. Blockers cannot.
 """
 import datetime as dt
 import json
 import math
 import sys
 
-CENT = 0.0051          # two costs within half a cent are the same cost
+CENT = 0.0051          # a stored cost within half a cent of the lots' cost is the same cost
+EXACT = 1e-9
 PACE_DAYS = 14
 MANY_OVERWRITES = 3
+SHIP_LAG_DAYS = 2      # an order can ship up to this many days after it was placed
+MIN_CHECK_DAYS = 14
+LEDGER_FLOOR = 0.8     # ledger shipments below this share of the orders: ledger days are missing
 
 
 def _d(text):
     return dt.date.fromisoformat(str(text).strip()[:10])
 
 
-def _same(a, b):
-    return a is not None and b is not None and abs(a[0] - b[0]) < CENT and abs(a[1] - b[1]) < CENT
+def _same(a, b, tolerance=CENT):
+    return (a is not None and b is not None
+            and abs(a[0] - b[0]) < tolerance and abs(a[1] - b[1]) < tolerance)
 
 
 def _num(value, name, sku, minimum=None):
@@ -84,6 +99,8 @@ def _whole(value, name, sku, minimum=None):
 
 def _by_day(mapping, name, sku, minimum=None):
     out = {}
+    if mapping is not None and not isinstance(mapping, dict):
+        raise ValueError(f"{sku}: {name} must be an object of dates and units")
     for key, value in (mapping or {}).items():
         try:
             day = _d(key)
@@ -93,6 +110,65 @@ def _by_day(mapping, name, sku, minimum=None):
             raise ValueError(f"{sku}: {name} has the date {day} twice; add the units up first")
         out[day] = _whole(value, f"{name} on {key}", sku, minimum)
     return out
+
+
+def _check_lot_is_not_shared(check, sku, anchor, data_day):
+    """Blockers that keep a SKU out of the write. None of them can be confirmed away."""
+    if not isinstance(check, dict):
+        return [{"code": "CHECK_NOT_RUN",
+                 "note": "No check data was passed in. Without it the lot may be shared with another marketplace."}], None
+    blockers = []
+    try:
+        start = _d(check["from"])
+    except (KeyError, ValueError, TypeError):
+        raise ValueError(f"{sku}: check.from is missing or cannot be read")
+    orders = _by_day(check.get("orders_amazon"), "check.orders_amazon", sku, 0)
+    shipped = _by_day(check.get("ledger_shipments"), "check.ledger_shipments", sku, 0)
+    elsewhere = check.get("other_marketplaces") or {}
+    if not isinstance(elsewhere, dict):
+        raise ValueError(f"{sku}: check.other_marketplaces must be an object of marketplace and units")
+    elsewhere = {str(name): _whole(units, f"check.other_marketplaces {name}", sku, 0) for name, units in elsewhere.items()}
+
+    if start > anchor:
+        blockers.append({"code": "CHECK_STARTS_AFTER_ANCHOR", "check_from": start.isoformat(),
+                         "note": "The check must cover every counted day: start it on or before the anchor date."})
+    if (data_day - start).days + 1 < MIN_CHECK_DAYS:
+        blockers.append({"code": "CHECK_PERIOD_TOO_SHORT", "days": (data_day - start).days + 1,
+                         "note": f"Fewer than {MIN_CHECK_DAYS} days of orders and ledger to compare."})
+    if check.get("one_marketplace_confirmed") is not True:
+        blockers.append({"code": "NOT_CONFIRMED_ONE_MARKETPLACE",
+                         "note": "The seller has not said that this SKU is sold on this marketplace only."})
+    sold_elsewhere = {name: units for name, units in elsewhere.items() if units > 0}
+    if sold_elsewhere:
+        blockers.append({"code": "SOLD_ON_OTHER_MARKETPLACE", "units": sold_elsewhere,
+                         "note": "Orders of this SKU exist on another marketplace of the same Amazon account. The lot is shared."})
+
+    cum_orders = sum(orders.get(start - dt.timedelta(n), 0) for n in range(1, SHIP_LAG_DAYS + 1))
+    cum_shipped = 0
+    first_ahead, largest_excess = None, 0
+    day = start
+    while day <= data_day:
+        cum_orders += orders.get(day, 0)
+        cum_shipped += shipped.get(day, 0)
+        if cum_shipped > cum_orders:
+            first_ahead = first_ahead or day
+            largest_excess = max(largest_excess, cum_shipped - cum_orders)
+        day += dt.timedelta(1)
+    summary = {"from": start.isoformat(), "to": data_day.isoformat(),
+               "ledger_shipments": cum_shipped, "orders_amazon": cum_orders}
+    if first_ahead:
+        blockers.append({"code": "SHIPMENTS_NOT_EXPLAINED", "first_day": first_ahead.isoformat(),
+                         "largest_excess": largest_excess, **summary,
+                         "note": "More units left FBA than this marketplace's orders explain: the lot is shared "
+                                 "with another marketplace or channel, or the orders are incomplete."})
+    settled = data_day - dt.timedelta(3)
+    orders_settled = sum(units for when, units in orders.items() if start <= when <= settled)
+    shipped_settled = sum(units for when, units in shipped.items() if start <= when <= settled)
+    if orders_settled - shipped_settled > 3 and shipped_settled < LEDGER_FLOOR * orders_settled:
+        blockers.append({"code": "LEDGER_INCOMPLETE", "ledger_shipments": shipped_settled,
+                         "orders_amazon": orders_settled,
+                         "note": "The ledger shows far fewer shipments than orders: ledger days are missing."})
+    return blockers, summary
 
 
 def calculate_sku(item, data_day):
@@ -125,17 +201,20 @@ def calculate_sku(item, data_day):
         raise ValueError(f"{sku}: the first lot has no units left on {anchor}; start with the lot that is in use")
     sold = _by_day(item.get("sold"), "sold", sku, 0)
     other = _by_day(item.get("other_out"), "other_out", sku)
-    stored = {}
+    stored, suppliers = {}, {}
     for row in item.get("stored") or []:
         day = _d(row["from"])
         if day in stored:
             raise ValueError(f"{sku}: two stored rows share the date {day}; pass the rows of one ASIN and currency")
         stored[day] = (_num(row.get("unit_cost"), f"stored unit_cost on {day}", sku),
                        _num(row.get("unit_shipping", 0) or 0, f"stored unit_shipping on {day}", sku))
+        supplier = row.get("supplier")
+        suppliers[day] = str(supplier).strip() if supplier not in (None, "") and str(supplier).strip() else None
     confirmed = {str(code) for code in (item.get("confirmed") or [])}
 
     flags = []
     questions = []
+    blockers, check_summary = _check_lot_is_not_shared(item.get("check"), sku, anchor, data_day)
 
     outside = sum(abs(units) for day, units in list(sold.items()) + list(other.items())
                   if day < anchor or day > data_day)
@@ -149,11 +228,8 @@ def calculate_sku(item, data_day):
                 return index
         return None
 
-    last_touched = 0
-
     def take(units, day):
         """Remove units from the oldest lots. Returns [(lot_index, units)] and the units not covered."""
-        nonlocal last_touched
         parts = []
         while units > 0:
             index = in_use()
@@ -167,37 +243,30 @@ def calculate_sku(item, data_day):
                 lot["first_day_used"] = day
             if lot["left"] == 0:
                 lot["ran_out_on"] = day
-            last_touched = index
             parts.append((index, used))
         return parts, units
 
     def give_back(units):
         index = in_use()
-        if index is None:
-            index = last_touched
         lots[index]["left"] += units
-        if lots[index]["left"] > 0:
-            lots[index]["ran_out_on"] = None
-
-    def next_unit_cost():
-        index = in_use()
-        return lots[index if index is not None else len(lots) - 1]["cost"]
 
     days = [anchor + dt.timedelta(n) for n in range((data_day - anchor).days + 1)]
+    after = data_day + dt.timedelta(1)
     target = {}
     day_notes = {}
-    exhausted_on = None
+    ended_on = None        # first day the lots no longer cover
     uncovered_units = 0
     for day in days:
-        if exhausted_on:
-            # counted for the flag only; the cost of these days is unknown until a lot is added
+        if ended_on is None and in_use() is None:
+            ended_on = day     # the last lot was used up before this day began
+        if ended_on:
             uncovered_units += max(other.get(day, 0), 0) + sold.get(day, 0)
             continue
         movement = other.get(day, 0)
         if movement > 0:
             _, missing = take(movement, day)
             if missing:
-                exhausted_on, uncovered_units = day, missing + sold.get(day, 0)
+                ended_on, uncovered_units = day, missing + sold.get(day, 0)
                 continue
         elif movement < 0:
             give_back(-movement)
@@ -205,7 +274,7 @@ def calculate_sku(item, data_day):
         if units > 0:
             parts, missing = take(units, day)
             if missing:
-                exhausted_on, uncovered_units = day, missing
+                ended_on, uncovered_units = day, missing
                 continue
             item_cost = sum(lots[i]["cost"][0] * n for i, n in parts) / units
             ship_cost = sum(lots[i]["cost"][1] * n for i, n in parts) / units
@@ -213,23 +282,28 @@ def calculate_sku(item, data_day):
             if len({i for i, _ in parts}) > 1:
                 day_notes[day] = "blended: " + ", ".join(f"{n} from {lots[i]['lot']}" for i, n in parts)
         else:
-            target[day] = next_unit_cost()
-    after = data_day + dt.timedelta(1)
-    if exhausted_on is None:
-        target[after] = next_unit_cost()
+            index = in_use()
+            if index is None:
+                ended_on = day     # a removal used up the last lot and nothing was sold today
+                continue
+            target[day] = lots[index]["cost"]
+    if ended_on is None and in_use() is None:
+        ended_on = after           # the last lot ran out on the last counted day
+    if ended_on is None:
+        target[after] = lots[in_use()]["cost"]
         judged = days + [after]
     else:
-        judged = [day for day in days if day < exhausted_on]
-        flags.append({"code": "LOTS_EXHAUSTED", "from": exhausted_on.isoformat(), "units": uncovered_units,
-                      "note": "More units left than the lots hold. Days from this date on are not judged and "
-                              "no cost row is proposed there. Add the next lot."})
+        judged = [day for day in days if day < ended_on]
+        flags.append({"code": "LOTS_EXHAUSTED", "from": ended_on.isoformat(), "units": uncovered_units,
+                      "note": "The lots are used up. Days from this date on are not judged and no cost row is "
+                              "proposed there. Add the next lot."})
 
     # cost DataDoe applies just before the anchor date
-    effective = None
+    before_anchor = None
     earlier = [day for day in stored if day < anchor]
     if earlier:
-        effective = stored[max(earlier)]
-    at_anchor = stored.get(anchor, effective)
+        before_anchor = stored[max(earlier)]
+    at_anchor = stored.get(anchor, before_anchor)
     if at_anchor is None:
         flags.append({"code": "NO_STORED_COST_BEFORE_ANCHOR",
                       "note": "No cost row applies on the anchor date. A row for the first lot is added there."})
@@ -245,26 +319,37 @@ def calculate_sku(item, data_day):
 
     writes = []
     cogs_change = 0.0
-    stored_only = effective  # the cost DataDoe applies today, before any row from this run
+    stored_only = before_anchor   # the cost DataDoe applies today, before any row from this run
+    previous = None               # the lots' cost on the day before
     for day in judged:
-        if day in stored:
-            effective = stored[day]
-            stored_only = stored[day]
-        if not _same(effective, target[day]):
+        row = stored.get(day)
+        if row is not None:
+            stored_only = row
+        if previous is None:
+            # first counted day: compare with whatever DataDoe applies on it
+            needed = not _same(stored_only, target[day])
+        elif not _same(target[day], previous, EXACT):
+            # the lots change the cost today: this day needs a dated row of its own
+            needed = row is None or not _same(row, target[day])
+        else:
+            # same cost as the day before: only a stored row that says otherwise is wrong
+            needed = row is not None and not _same(row, target[day])
+        if needed:
             writes.append({
                 "from": day.isoformat(),
                 "unit_cost": target[day][0],
                 "unit_shipping": target[day][1],
-                "action": "overwrite" if day in stored else "add",
-                "replaces": ({"unit_cost": stored[day][0], "unit_shipping": stored[day][1]} if day in stored else None),
+                "action": "overwrite" if row is not None else "add",
+                "replaces": ({"unit_cost": row[0], "unit_shipping": row[1]} if row is not None else None),
+                "supplier": suppliers.get(day) if row is not None else None,
                 "cost_applied_now": ({"unit_cost": stored_only[0], "unit_shipping": stored_only[1]} if stored_only else None),
                 "note": day_notes.get(day, ""),
             })
-            effective = target[day]
         units = sold.get(day, 0) if day <= data_day else 0
         if units:
             old_total = (stored_only[0] + stored_only[1]) if stored_only else 0.0
             cogs_change += units * ((target[day][0] + target[day][1]) - old_total)
+        previous = target[day]
 
     if sum(1 for write in writes if write["action"] == "overwrite") >= MANY_OVERWRITES:
         questions.append({"code": "MANY_OVERWRITES",
@@ -275,7 +360,7 @@ def calculate_sku(item, data_day):
     left_alone = []
     for day in sorted(stored):
         if day >= anchor and (last_judged is None or day > last_judged):
-            reason = "after the lots ran out" if exhausted_on and day <= after else "after the counted days"
+            reason = "after the lots ran out" if ended_on and day <= after else "after the counted days"
             left_alone.append({"from": day.isoformat(), "unit_cost": stored[day][0],
                                "unit_shipping": stored[day][1], "reason": reason})
 
@@ -284,7 +369,7 @@ def calculate_sku(item, data_day):
     net_out = sum(sold.get(day, 0) + other.get(day, 0) for day in window)
     pace = net_out / len(window) if window else 0.0
     projection = None
-    if exhausted_on is None and index is not None and pace > 0:
+    if ended_on is None and pace > 0:
         projection = {"lot": lots[index]["lot"], "units_left": lots[index]["left"],
                       "units_per_day": round(pace, 2), "pace_days": len(window),
                       "runs_out_about": (data_day + dt.timedelta(math.ceil(lots[index]["left"] / pace))).isoformat()}
@@ -302,8 +387,10 @@ def calculate_sku(item, data_day):
                   "ran_out_on": lot["ran_out_on"].isoformat() if lot["ran_out_on"] else None} for lot in lots],
         "lot_in_use": lots[index]["lot"] if index is not None else None,
         "rows_to_write": writes,
-        "ready_to_write": bool(writes) and not open_questions,
+        "ready_to_write": bool(writes) and not open_questions and not blockers,
         "questions": open_questions,
+        "blockers": blockers,
+        "check": check_summary,
         "cogs_change_for_counted_days": round(cogs_change, 2),
         "stored_rows_left_alone": left_alone,
         "projection": projection,
@@ -349,8 +436,15 @@ def _apply(stored, writes, decimals=None):
 
 
 def selftest():
+    def good_check(start="2026-10-01", end="2026-11-10", units=4):
+        first, last = _d(start) - dt.timedelta(SHIP_LAG_DAYS), _d(end)
+        span = [(first + dt.timedelta(n)).isoformat() for n in range((last - first).days + 1)]
+        return {"from": start, "orders_amazon": {day: units for day in span},
+                "ledger_shipments": {day: units for day in span if day >= start},
+                "other_marketplaces": {}, "one_marketplace_confirmed": True}
+
     def run(item, data_day="2026-11-10"):
-        out = calculate({"data_day": data_day, "skus": [item]})
+        out = calculate({"data_day": data_day, "skus": [{"check": good_check(end=data_day), **item}]})
         assert not out["errors"], out["errors"]
         return out["results"][0]
 
@@ -367,7 +461,7 @@ def selftest():
     assert rows(r, "from", "unit_cost", "unit_shipping", "action") == [
         ("2026-11-03", 5.5, 1.5, "add"), ("2026-11-04", 6.0, 2.0, "add")], r["rows_to_write"]
     assert r["lots"][0]["ran_out_on"] == "2026-11-03" and r["lots"][1]["units_left"] == 94
-    assert r["cogs_change_for_counted_days"] == 12.0 and r["ready_to_write"] is True
+    assert r["cogs_change_for_counted_days"] == 12.0 and r["ready_to_write"] is True and r["blockers"] == []
 
     # 2. lot A ends exactly at the end of 2 Nov: no blended row, lot B from 3 Nov even without sales
     r = run({**base, "lots": [{**lots[0], "units": 8}, lots[1]], "sold": {"2026-11-01": 4, "2026-11-02": 4, "2026-11-05": 1}})
@@ -377,11 +471,11 @@ def selftest():
     r = run({**base, "lots": [{**lots[0], "units": 3}, lots[1]], "other_out": {"2026-11-01": 3}, "sold": {"2026-11-01": 2}})
     assert rows(r, "from", "unit_cost") == [("2026-11-01", 6.0)], r["rows_to_write"]
 
-    # 4. a stored row that switched too early is overwritten, never deleted
-    stale = base["stored"] + [{"from": "2026-11-02", "unit_cost": 6, "unit_shipping": 2}]
+    # 4. a stored row that switched too early is overwritten with its own supplier name, never deleted
+    stale = base["stored"] + [{"from": "2026-11-02", "unit_cost": 6, "unit_shipping": 2, "supplier": "Acme"}]
     r = run({**base, "stored": stale, "lots": lots, "sold": four_days})
-    assert rows(r, "from", "unit_cost", "action") == [
-        ("2026-11-02", 5.0, "overwrite"), ("2026-11-03", 5.5, "add"), ("2026-11-04", 6.0, "add")], r["rows_to_write"]
+    assert rows(r, "from", "unit_cost", "action", "supplier") == [
+        ("2026-11-02", 5.0, "overwrite", "Acme"), ("2026-11-03", 5.5, "add", None), ("2026-11-04", 6.0, "add", None)], r["rows_to_write"]
     assert r["cogs_change_for_counted_days"] == -12.0
 
     # 5. a sellable return goes back to the lot in use
@@ -402,6 +496,19 @@ def selftest():
     r = run({**base, "lots": [{**lots[0], "units": 4}, {**lots[1], "units": 5}], "sold": four_days})
     assert rows(r, "from", "unit_cost") == [("2026-11-02", 6.0)] and r["flags"][0]["from"] == "2026-11-03", r
 
+    # 6c. the last lot ends exactly on a sale: the next day's stored row is not touched,
+    #     because no lot says what the next unit costs
+    r = run({**base, "stored": [{"from": "2020-01-01", "unit_cost": 5, "unit_shipping": 0},
+                                {"from": "2026-11-02", "unit_cost": 9, "unit_shipping": 0}],
+             "lots": [{"lot": "A", "units": 2, "unit_cost": 5, "unit_shipping": 0}], "sold": {"2026-11-01": 2}},
+            data_day="2026-11-03")
+    assert r["rows_to_write"] == [] and r["ready_to_write"] is False, r["rows_to_write"]
+    assert r["flags"][0] == {**r["flags"][0], "code": "LOTS_EXHAUSTED", "from": "2026-11-02", "units": 0}
+    assert r["stored_rows_left_alone"][0]["from"] == "2026-11-02"
+    #     ... also when it ends on the last counted day: no row for the day after
+    r = run({**base, "lots": [{**lots[0], "units": 4}], "sold": {"2026-11-10": 4}})
+    assert r["rows_to_write"] == [] and r["flags"][0]["from"] == "2026-11-11", r
+
     # 7. running again after the rows were written proposes nothing - also when the stored
     #    rows are read back rounded to two decimals, as DataDoe exports show them
     item = {**base, "lots": [{**lots[0], "units": 11, "unit_cost": 6.2, "unit_shipping": 0.8},
@@ -410,8 +517,21 @@ def selftest():
     first = run(item)
     assert rows(first, "from", "unit_cost") == [("2026-11-01", 6.3867), ("2026-11-02", 6.9)], first["rows_to_write"]
     for decimals in (None, 2):
-        again = run({**item, "stored": _apply(item["stored"], first["rows_to_write"], decimals), "confirmed": ["START_COST_DIFFERS"]})
+        again = run({**item, "stored": _apply(item["stored"], first["rows_to_write"], decimals)})
         assert again["rows_to_write"] == [], (decimals, again["rows_to_write"])
+
+    # 7b. a blended day always gets a row of its own on the next day, even when the next lot
+    #     is less than half a cent away - otherwise the blend stays on every later sale
+    near = {**base, "stored": [{"from": "2020-01-01", "unit_cost": 9, "unit_shipping": 0}],
+            "lots": [{"lot": "A", "units": 1, "unit_cost": 9, "unit_shipping": 0},
+                     {"lot": "B", "units": 20000, "unit_cost": 10, "unit_shipping": 0}],
+            "sold": {"2026-11-01": 1000, "2026-11-02": 5000}}
+    r = run(near)
+    assert rows(r, "from", "unit_cost") == [("2026-11-01", 9.999), ("2026-11-02", 10.0)], r["rows_to_write"]
+    #     ... and when only the blended row was stored, the missing next-day row is found on a re-run
+    half = _apply(near["stored"], r["rows_to_write"][:1], 2)
+    assert rows(run({**near, "stored": half}), "from", "unit_cost", "action") == [("2026-11-02", 10.0, "add")]
+    assert run({**near, "stored": _apply(near["stored"], r["rows_to_write"], 2)})["rows_to_write"] == []
 
     # 8. a planned row after data_day + 1 is left alone while the lot still has units
     planned = base["stored"] + [{"from": "2026-11-20", "unit_cost": 6, "unit_shipping": 2}]
@@ -456,6 +576,7 @@ def selftest():
     assert "no units left" in error_of({**base, "lots": [{**lots[0], "units": 0}, lots[1]]})
     assert "twice" in error_of({**base, "lots": lots, "sold": {"2026-11-02": 7, "2026-11-02T00:00:00": 8}})
     assert "whole number" in error_of({**base, "lots": lots, "sold": {"2026-11-02": 1.5}})
+    assert "check.from" in error_of({**base, "lots": lots, "check": {"orders_amazon": {}}})
     assert "error" in calculate({"data_day": "soon", "skus": []})
 
     # 14. movements outside the counted days are flagged, not silently dropped
@@ -482,7 +603,38 @@ def selftest():
         raise AssertionError("duplicate key accepted")
     except ValueError:
         pass
-    print("selftest: 17 cases passed")
+
+    # 18. the lot must belong to this marketplace alone; none of these can be confirmed away
+    ready = {**base, "lots": lots, "sold": four_days, "confirmed": ["SHIPMENTS_NOT_EXPLAINED", "CHECK_NOT_RUN"]}
+    def blocked(check):
+        result = calculate({"data_day": "2026-11-10", "skus": [{**ready, "check": check}]})["results"][0]
+        assert result["ready_to_write"] is False and result["rows_to_write"], result
+        return [blocker["code"] for blocker in result["blockers"]]
+    assert blocked(None) == ["CHECK_NOT_RUN"]
+    assert blocked({**good_check(), "one_marketplace_confirmed": False}) == ["NOT_CONFIRMED_ONE_MARKETPLACE"]
+    assert blocked({**good_check(), "other_marketplaces": {"DE": 2, "FR": 0}}) == ["SOLD_ON_OTHER_MARKETPLACE"]
+    assert blocked(good_check(start="2026-11-02")) == ["CHECK_STARTS_AFTER_ANCHOR", "CHECK_PERIOD_TOO_SHORT"]
+    #     shipments that pass everything ordered so far by two units: the ledger is ahead from that day
+    leak = good_check()
+    leak["ledger_shipments"]["2026-10-20"] += SHIP_LAG_DAYS * 4 + 2
+    result = calculate({"data_day": "2026-11-10", "skus": [{**ready, "check": leak}]})["results"][0]
+    assert [b["code"] for b in result["blockers"]] == ["SHIPMENTS_NOT_EXPLAINED"]
+    assert result["blockers"][0]["first_day"] == "2026-10-20" and result["blockers"][0]["largest_excess"] == 2
+    #     a gap smaller than the orders still in flight cannot be seen in the ledger alone;
+    #     that case is covered by the other marketplaces' orders and by the seller's answer
+    hidden = good_check()
+    hidden["ledger_shipments"]["2026-10-20"] += 2
+    assert calculate({"data_day": "2026-11-10", "skus": [{**ready, "check": hidden}]})["results"][0]["blockers"] == []
+    #     shipments one day behind the orders are normal and pass
+    lagging = good_check()
+    lagging["ledger_shipments"] = {(_d(day) + dt.timedelta(1)).isoformat(): units
+                                   for day, units in lagging["ledger_shipments"].items() if day < "2026-11-10"}
+    assert calculate({"data_day": "2026-11-10", "skus": [{**ready, "check": lagging}]})["results"][0]["ready_to_write"] is True
+    #     a ledger with half of the shipments missing
+    holes = good_check()
+    holes["ledger_shipments"] = {day: units for day, units in holes["ledger_shipments"].items() if day[-1] in "02468"}
+    assert blocked(holes) == ["LEDGER_INCOMPLETE"]
+    print("selftest: 18 cases passed")
 
 
 if __name__ == "__main__":

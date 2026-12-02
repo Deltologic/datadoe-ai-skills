@@ -81,7 +81,9 @@ From `start_date` to the data day (workflow step 4), per SKU and day:
   again, from the FBA ledger. They go to the lot in use.
 
 Units leave the oldest lot that still has units. Within one day the non-sale movement is
-applied first, then the sales.
+applied first, then the sales. When the last lot in the list is used up, the count stops
+there: the days after it have no lot, so the skill proposes nothing for them and leaves
+their stored rows alone until the next lot is added.
 
 ### 3. One cost per day
 
@@ -91,41 +93,55 @@ DataDoe applies one cost to all sales of a SKU on the same day. So:
 - The changeover day, when the old lot runs out in the middle of the day, gets the average
   cost of the units sold that day. 9 units of the old lot and 10 of the new one: (9 x old +
   10 x new) / 19, written with four decimals.
-- From the next day on: the new lot's cost.
+- The next day gets a dated row with the new lot's cost. Always, however small the
+  difference: without it the blended cost would stay on every later sale.
 
-With the blended row, the cost DataDoe charges for the units the skill counted matches
-FIFO, to rounding. Without it, the result is off by up to one day of sales times the cost
-difference.
+With these rows the cost DataDoe charges for the units the skill counted matches FIFO, to
+rounding. Without the blended row, the result is off by up to one day of sales times the
+cost difference.
 
 ### 4. Write only the difference, never delete
 
-The skill reads the cost rows already stored for the SKU and compares, day by day, the cost
-DataDoe applies now with the cost the lots give. Costs are compared to the cent, because
-DataDoe exports show two decimals. It proposes a row only where they differ:
+The skill reads the cost rows already stored for the SKU and compares them with the cost
+the lots give for each day. A stored row is compared to the cent, because DataDoe exports
+show two decimals. It proposes:
 
-- **add** - a new dated row on a day the cost changes;
-- **overwrite** - a stored row inside the counted days that carries another cost, for
-  example a change the seller planned for a date that turned out too early. The row keeps
-  its date and gets the cost that is right for that date.
+- **add** - a dated row on a day on which the lots change the cost and no row exists yet;
+- **overwrite** - a stored row inside the counted days that carries another cost than the
+  lots give for its date, for example a change the seller planned for a date that turned
+  out too early. The row keeps its date and its supplier name and gets the right cost.
 
 Rows dated later than the day after the data day (in a normal run: after today) are the
 seller's plan. They are shown and left alone. Rows before `start_date` are never touched.
 No row is deleted, in any case.
 
-### 5. Preview, then `apply`
+### 5. Only when the lot belongs to this marketplace alone
+
+A lot that is also sold on another marketplace of the same Amazon account runs out faster
+than this marketplace's orders show. The skill looks for that in three ways (step 8) and
+writes nothing for a SKU when any of them fails:
+
+- orders of the SKU on the other marketplaces of the account that are connected to
+  DataDoe;
+- the FBA ledger, which covers the whole account: day by day, the units shipped may never
+  run ahead of the units ordered on this marketplace;
+- the seller's own answer that the SKU is sold here only. A marketplace that is not
+  connected to DataDoe shows up in the ledger only, and a few units sold there can hide
+  among the orders that have not shipped yet. Only the seller knows.
+
+### 6. Preview, then `apply`
 
 Show the lots, the days they ran out and every proposed row (output format below). Write
 only after the user replies with the word `apply`, and only the SKUs that are ready: a SKU
-that failed a check or has an open question is shown and not written.
+that is blocked or has an open question is shown and not written.
 
 ## What it does not do
 
-- **A lot shared by several marketplaces.** The skill handles a SKU whose units are all
-  sold on the one marketplace you run it for. When units of the SKU also leave FBA for
-  another marketplace of the same Amazon account (Pan-European sales, the US and Canada
-  from one stock), the lot is shared: one marketplace's orders see only part of it, and
-  each marketplace needs its own cost row in its own currency. The skill detects this,
-  says so and does not write for that SKU. There is no override.
+- **A lot shared by several marketplaces.** When units of the SKU also leave FBA for
+  another marketplace of the same Amazon account (Pan-European sales, the European
+  Fulfilment Network, the US and Canada from one stock), each marketplace needs its own
+  cost row in its own currency and one marketplace's orders see only part of the lot. The
+  skill says so and does not write for that SKU. There is no override.
 - **Vendor Central.** Seller accounts only.
 - **One lot list for several SKUs.** A lot belongs to one SKU.
 - **Order inside a day.** The ledger and the orders are daily; the changeover day is
@@ -146,24 +162,30 @@ Say these when they apply to the account in front of you, not as a list in every
   already returns `COMPLETED`, skip polling; otherwise poll `exports_get` every ~5 s. For
   results you process in code, use `exports_raw_url_get` and save the file. The `in` filter
   takes a comma-separated value without spaces, so a SKU that contains a comma needs its
-  own `=` filter. **An export that returns exactly `limit` rows is cut off:** split the SKU
-  list and read again. Do not page with `skip`.
+  own `=` filter. Do not page with `skip`.
+- **An export that returns exactly `limit` rows is cut off.** Read it again in parts and
+  check every part the same way: split the SKU list; for a single SKU split the dates into
+  two ranges that do not overlap (for the cost table: one export with `from <` a date, one
+  with `from >=` that date), and halve again while a part is cut off. A SKU whose data
+  cannot be read in full is not written.
 - **An identical export is reused for 15 minutes.** DataDoe returns the earlier file when
-  the same export is asked for again within 15 minutes - also after a cost was written in
-  between. Every export of the cost table in this skill must therefore be a fresh one:
-  give it a `limit` that no cost export of the last 15 minutes used. 1,000 plus the
-  seconds that have passed in the current hour does it (a value from 1,000 to 4,599).
+  the same export is asked for again within 15 minutes - also after a cost was written or
+  edited in between. Every export of the cost table in this skill must therefore be a
+  fresh one: give it a `limit` that no cost export of the last 15 minutes used. 5,000 minus
+  the seconds that have passed in the current hour does it (a value from 1,401 to 5,000).
 - **Exports show numbers with two decimals.** A stored cost of 6.3867 reads back as 6.39.
   Never compare a cost you wrote with the read-back value digit by digit; the calculator
-  treats two costs within half a cent as the same.
+  compares a stored row with the lots' cost to the cent.
 - **Order Line Items** (`amazon_order_items_with_cogs`), default dataset, needs a date
   period: `date` (purchase date in the marketplace time zone - the date DataDoe uses to
   pick the cost), `sku`, `child_asin` (empty for the newest orders), `quantity`,
   `amazon_order_status` (Pending / Unshipped / Shipped / Canceled, some with a marketplace
   suffix), `item_status`, `fulfillment_channel` (`Amazon` or `Merchant`), `sales_channel`,
-  `attribution_method`, `cogs_total_value`. Off-Amazon Multi-Channel Fulfillment lines have
-  `attribution_method = regional` and a `sales_channel` that is not an Amazon domain; they
-  use up the lot like any other sale.
+  `attribution_method`, `regional_account_id` (the Amazon seller account and its region;
+  the same value on every marketplace of that account), `marketplace_country_code`,
+  `seller_or_vendor_id`, `cogs_total_value`. Off-Amazon Multi-Channel Fulfillment lines
+  have `attribution_method = regional` and a `sales_channel` that is not an Amazon domain;
+  they use up the lot like any other sale.
 - **FBA Ledger Details** (`amazon_fba_ledger_details`), **not in the default dataset**,
   needs a date period: `date`, `msku`, `event_type` (Adjustments / CustomerReturns /
   Receipts / Shipments / VendorReturns / WhseTransfers), `disposition`, `quantity`,
@@ -172,31 +194,36 @@ Say these when they apply to the account in front of you, not as a list in every
   Amazon seller account in a region (North America, Europe or Far East), not to one
   marketplace: an export for one marketplace returns the movements of every country of
   that account. History is limited by the table's retention (`retentionDays` in
-  `exports_sources_get`, 180 days on the accounts tested; the organization can change it in
-  Settings > Data). Step 4 finds the first day that is really there.
+  `exports_sources_get`; the organization can change it in Settings > Data). Step 4 finds
+  the first day that is really there.
 - **Cost of Goods Sold** (`amazon_cogs`), no date period: `sku`, `child_asin`, `from`,
   `cost_item_value`, `cost_item_shipping_value`, `cost_currency`, `item_supplier_name`.
   DataDoe matches a cost to a sale on SKU and ASIN and takes the latest `from` on or before
   the order date. A row under another ASIN gives that sale no cost at all.
 - **Write tool `cogs_upsert`:** `sellerOrVendorId`, `accountType: "SELLER"`, `cogsToUpsert`
   with at most **25** rows per call, each `{ sku, asin, fromDate, costItemValue,
-  costItemShippingValue, costCurrency }` plus `itemSupplierName` when the SKU has a stored
-  supplier name (leave the field out otherwise; a row sent without it loses the name it
-  had). One seller (one marketplace) per call. `costCurrency` must be the marketplace
-  currency or the call is rejected. A row is identified by SKU, ASIN, currency and
-  `fromDate`: the same key overwrites that row, any other row stays. One call is stored as
-  a whole or not at all. There is **no dry run** on this tool - the preview is the skill's
-  own table, so build it with care.
+  costItemShippingValue, costCurrency }`. One seller (one marketplace) per call.
+  `costCurrency` must be the marketplace currency or the call is rejected. A row is
+  identified by SKU, ASIN, currency and `fromDate`: the same key overwrites that row, any
+  other row stays. One call is stored as a whole or not at all. There is **no dry run** on
+  this tool - the preview is the skill's own table, so build it with care.
+- **Supplier names belong to single rows.** An overwrite replaces the row's supplier name
+  too: a row sent without `itemSupplierName` loses the name it had. When a row is
+  overwritten, send the name stored on that very row (`supplier` in the calculator's
+  result) and leave the field out when that row had none. A new row gets no supplier name,
+  unless the user names one for it. Never copy a name from another date.
 - **Never call `cogs_delete`.** With too few filters it removes every cost of a SKU or of
   the whole account. This skill corrects a row by overwriting it.
 - **Calculator:** `scripts/fifo_lot_costs.py` in this skill's folder (Python 3, no
   packages) does step 9; `--selftest` runs its own checks. Its input is one JSON file:
   `{ "data_day": "YYYY-MM-DD", "skus": [ { "sku", "anchor_date", "lots": [ { "lot",
   "units", "unit_cost", "unit_shipping" } ], "sold": { "YYYY-MM-DD": units }, "other_out":
-  { "YYYY-MM-DD": units }, "stored": [ { "from", "unit_cost", "unit_shipping" } ],
-  "confirmed": [] } ] }`. Use it whenever you can run code. If you cannot, follow the rules
-  in "The framework" by hand, one SKU at a time, and say that the numbers were worked out
-  without the calculator.
+  { "YYYY-MM-DD": units }, "stored": [ { "from", "unit_cost", "unit_shipping", "supplier" }
+  ], "confirmed": [], "check": { "from", "orders_amazon": { "YYYY-MM-DD": units },
+  "ledger_shipments": { "YYYY-MM-DD": units }, "other_marketplaces": { "DE": units },
+  "one_marketplace_confirmed": true } } ] }`. Use it whenever you can run code. If you
+  cannot, follow the rules in "The framework" and in step 9 by hand, one SKU at a time, and
+  say that the numbers were worked out without the calculator.
 - **Access:** reading needs nothing special. `cogs_upsert` changes costs stored in DataDoe,
   not anything on Amazon. Backdated rows restate past profit: that is the point of the
   skill, and the preview says by about how much.
@@ -206,29 +233,36 @@ Say these when they apply to the account in front of you, not as a list in every
 ### Phase 1 - Read
 
 1. `sellers_and_vendors_list` -> pick the seller (`accountType` SELLER), keep
-   `sellerOrVendorId`, the marketplace and the marketplace's currency. A Vendor account:
-   stop and say the skill is for seller accounts.
+   `sellerOrVendorId`, the marketplace and the marketplace's currency, and note the other
+   seller accounts of the organization. A Vendor account: stop and say the skill is for
+   seller accounts.
 2. **Lots.** Read the table, map the columns, and check per SKU: at least one lot; whole
    units, not negative; a cost on every lot; a `start_date` on the first lot (ask for it if
    missing - never guess it); `units_left` above 0 and not above `units` (a first lot with
    nothing left is not the lot in use: start with the next one). Lots priced in another
    currency than the marketplace's: stop for that SKU and ask for the cost in the
-   marketplace currency. Show the lots as understood.
-3. `exports_sources_get` (queries "ledger", "order line items", "cogs") -> source ids and
-   `enabled`. If FBA Ledger Details is not enabled: stop and ask the user to turn it on in
-   DataDoe (Settings > Data) and to come back when the first load has finished. Without the
-   ledger, removed and lost units are missing and every lot looks fuller than it is.
-4. **Ledger range and data day.** One export on `amazon_fba_ledger_details` over the last
-   200 days with no `groupBy`: `min` of `date` as `first_day`, `max` of `date` as
-   `last_day`. The **data day** is `last_day`, or yesterday if `last_day` is later. Say it
-   in the answer; if it is more than 4 days back, say the ledger is behind. A `start_date`
-   earlier than `first_day`: stop for that SKU and ask for the units left on a later date -
-   the movements before `first_day` are not available. The **check window** for step 8 is
-   the 60 days that end 3 days before the data day, cut at `first_day`. Shorter than 14
-   days: the ledger is still loading; stop and say so.
+   marketplace currency. Show the lots as understood. **Ask once:** is any of these SKUs
+   also sold on another Amazon marketplace from the same stock, including a marketplace
+   that is not connected to DataDoe? Only a clear "no" for a SKU counts as confirmed.
+3. `exports_sources_get` (queries "ledger", "order line items", "cogs") -> source ids,
+   `enabled`, and `retentionDays` of the ledger. If FBA Ledger Details is not enabled: stop
+   and ask the user to turn it on in DataDoe (Settings > Data) and to come back when the
+   first load has finished. Without the ledger, removed and lost units are missing and
+   every lot looks fuller than it is.
+4. **Ledger range, data day, check period.** One export on `amazon_fba_ledger_details`
+   with no `groupBy`: `min` of `date` as `first_day`, `max` of `date` as `last_day`. Its
+   `from` is 7 days before the earliest day you need - the earlier of the earliest
+   `start_date` and 60 days before yesterday - so a long retention is used in full.
+   - The **data day** is `last_day`, or yesterday if `last_day` is later. Say it in the
+     answer; if it is more than 4 days back, say the ledger is behind.
+   - A `start_date` earlier than `first_day`: the ledger does not reach that far (say its
+     retention). Stop for that SKU and ask for the units left on `first_day` or later.
+   - Per SKU the **check period** starts on the earlier of its `start_date` and 60 days
+     before the data day, but not before `first_day`, and ends on the data day.
 5. **Stored costs, read fresh.** Export `amazon_cogs` with `sku in (...)` and a `limit`
    chosen as the Configuration says: `sku`, `child_asin`, `from`, `cost_item_value`,
-   `cost_item_shipping_value`, `cost_currency`, `item_supplier_name`. Per SKU:
+   `cost_item_shipping_value`, `cost_currency`, `item_supplier_name`. Keep the supplier name
+   of every single row. Per SKU:
    - a row in another currency than the marketplace's: stop for that SKU and show the rows;
    - rows under one ASIN: that is the cost history to compare with (step 8 checks that the
      SKU is still sold under that ASIN);
@@ -236,57 +270,75 @@ Say these when they apply to the account in front of you, not as a list in every
      6) and say the other rows are left alone;
    - no rows at all: the first row is added on `start_date`, under the ASIN the SKU is sold
      under. Say that sales before `start_date` still have no cost.
-6. **Sold units.** Export `amazon_order_items_with_cogs`, `from` = the earlier of the
-   earliest `start_date` and the start of the check window, `to` = data day, `sku in
-   (...)`, `groupBy ["date", "sku", "child_asin", "fulfillment_channel",
-   "amazon_order_status", "item_status", "sales_channel", "attribution_method"]`,
-   `dateInterval: "DAY"`, `sum` of `quantity` as `units`, CSV, `limit` 5,000. Drop the rows
-   where `amazon_order_status` or `item_status` is Canceled (or Cancelled). Everything else
-   counts as sold on its `date`, pending and unshipped lines included, `Amazon` and
-   `Merchant` fulfilled alike. Per SKU, `sold` holds the days from that SKU's `start_date`
-   on. Keep the merchant-fulfilled and the off-Amazon units as separate totals for the
-   report, and note the ASINs the SKU was sold under (ignore empty ones).
-7. **Ledger movements.** Export `amazon_fba_ledger_details`, same dates, `msku in (...)`,
-   `disposition = SELLABLE`, `event_type in` the value
-   `Shipments,CustomerReturns,VendorReturns,Adjustments`, `groupBy ["date", "msku",
-   "event_type", "country"]`, `dateInterval: "DAY"`, `sum` of `quantity` as `units`, CSV,
-   `limit` 5,000. Per SKU and day from its `start_date` on: `other_out` = minus the sum of
-   `units` over CustomerReturns, VendorReturns and Adjustments, all countries together.
-   Shipments are kept for the check in step 8 only - sales are counted from the orders.
+6. **Sold units.** Export `amazon_order_items_with_cogs`, `from` = 2 days before the
+   earliest check period start, `to` = data day, `sku in (...)`, `groupBy ["date", "sku",
+   "child_asin", "fulfillment_channel", "amazon_order_status", "item_status",
+   "sales_channel", "attribution_method"]`, `dateInterval: "DAY"`, `sum` of `quantity` as
+   `units`, CSV, `limit` 5,000. Drop the rows where `amazon_order_status` or `item_status`
+   is Canceled (or Cancelled). Per SKU:
+   - `sold` = all remaining units per day from its `start_date` on, pending and unshipped
+     lines included, `Amazon` and `Merchant` fulfilled alike;
+   - `orders_amazon` = the `Amazon` fulfilled units per day from 2 days before its check
+     period on (off-Amazon lines included);
+   - keep the merchant-fulfilled and the off-Amazon units as separate totals for the
+     report, and note the ASINs the SKU was sold under (ignore empty ones).
+7. **Ledger movements.** Export `amazon_fba_ledger_details`, `from` = the earliest check
+   period start, `to` = data day, `msku in (...)`, `disposition = SELLABLE`, `event_type
+   in` the value `Shipments,CustomerReturns,VendorReturns,Adjustments`, `groupBy ["date",
+   "msku", "event_type", "country"]`, `dateInterval: "DAY"`, `sum` of `quantity` as
+   `units`, CSV, `limit` 5,000. Per SKU, all countries together:
+   - `other_out` = per day from its `start_date` on, minus the sum of `units` over
+     CustomerReturns, VendorReturns and Adjustments;
+   - `ledger_shipments` = per day in its check period, minus the sum of `units` over
+     Shipments (a positive number). Shipments are for the check only - sales are counted
+     from the orders.
    Receipts and transfers between fulfillment centers are not movements out of a lot and
    are not read.
+8. **Orders on other marketplaces.** When the organization has other seller accounts,
+   export `amazon_order_items_with_cogs` for the selected seller and the others together
+   (`sellerOrVendorIds` takes up to 5; more accounts need more exports, each with the
+   selected seller in it), the whole check period, `sku in (...)`, `groupBy ["sku",
+   "seller_or_vendor_id", "regional_account_id", "marketplace_country_code",
+   "attribution_method", "amazon_order_status", "item_status"]`, `sum` of `quantity` as
+   `units`. Drop cancelled rows and rows with `attribution_method = regional`. The selected
+   seller's rows give its `regional_account_id`. Per SKU, `other_marketplaces` = the units
+   on rows of another seller with the same `regional_account_id`, by marketplace. If the
+   selected seller's rows have no `regional_account_id`, count every other seller's units
+   of that SKU. No other seller accounts: `other_marketplaces` is empty.
 
 ### Phase 2 - Check, then calculate
 
-8. **Checks per SKU. A SKU that fails one is shown with the reason and is not written, also
-   when the user asks for it.**
-   - **The lot is not shared.** In the check window compare A = the Amazon-fulfilled units
-     on lines whose `amazon_order_status` starts with Shipped, with B = minus the sum of
-     the ledger Shipments (all countries). Allowed difference: the larger of 3 units and 5%
-     of A. B above A by more than that: units left FBA that are not in this marketplace's
-     orders - sales on another marketplace of the same Amazon account. Give both numbers
-     and the countries the units shipped from, and say the lot is shared. B below 80% of
-     A: ledger days are missing; say so. B below A by more than the allowed difference but
-     not below 80%: go on, and mention the gap (orders placed at the end of the window
-     ship after it).
-   - **The ASIN is the stored one.** The SKU was sold under exactly one ASIN in the read
-     period, and the stored rows used are under that ASIN. Sold under several ASINs, or
-     stored only under another ASIN: stop for that SKU and show both - a row under the
-     wrong ASIN gives the sales no cost. No sale at all in the read period and no stored
-     row: there is no ASIN to write under; stop for that SKU.
-9. **Calculate.** Build the calculator input for the SKUs that passed: `data_day`; per SKU
-   `anchor_date` = `start_date`, `lots` in order with the first lot's `units` =
-   `units_left`, `sold`, `other_out`, and `stored` = the SKU's rows from step 5 as `from`,
-   `unit_cost`, `unit_shipping`. Run `scripts/fifo_lot_costs.py`. Before using the result,
-   check that `units_sold` equals the units counted in step 6 from `start_date` to the data
-   day; a flag `UNITS_OUTSIDE_COUNTED_DAYS` means dates outside that range were passed in.
+9. **Calculate.** One more check first: the SKU was sold under exactly one ASIN in the read
+   period, and the stored rows used are under that ASIN. Sold under several ASINs, or
+   stored only under another ASIN: stop for that SKU and show both - a row under the wrong
+   ASIN gives the sales no cost. No sale at all and no stored row: there is no ASIN to
+   write under; stop for that SKU.
+   Then build the calculator input: `data_day`; per SKU `anchor_date` = `start_date`,
+   `lots` in order with the first lot's `units` = `units_left`, `sold`, `other_out`,
+   `stored` = the SKU's rows from step 5 as `from`, `unit_cost`, `unit_shipping`,
+   `supplier`, and `check` = `from` (the start of its check period), `orders_amazon`,
+   `ledger_shipments`, `other_marketplaces`, `one_marketplace_confirmed` (true only after a
+   clear "no" in step 2). Run `scripts/fifo_lot_costs.py`. Before using the result, check
+   that `units_sold` equals the units counted in step 6 from `start_date` to the data day;
+   a flag `UNITS_OUTSIDE_COUNTED_DAYS` means dates outside that range were passed in.
    Read from the result: per lot the units left and the day it ran out; `rows_to_write`
-   with `add` or `overwrite`, the cost applied now and a note on blended days;
-   `cogs_change_for_counted_days`; `stored_rows_left_alone`; the projection (show it only
-   when the lot runs out within 90 days); `flags`; `questions`; `ready_to_write`.
-   - Flag `LOTS_EXHAUSTED`: more units left than the lots hold - the list is missing the
-     next lot. No row is proposed from that day on. Show the day and the units and ask for
-     the next lot. Rows before that day are still valid.
+   with `add` or `overwrite`, the supplier name to send back, the cost applied now and a
+   note on blended days; `cogs_change_for_counted_days`; `stored_rows_left_alone`; the
+   projection (show it only when the lot runs out within 90 days); `flags`; `questions`;
+   `blockers`; `ready_to_write`.
+   - **`blockers` keep a SKU out of the write, whatever the user says:**
+     `SOLD_ON_OTHER_MARKETPLACE` (orders of the SKU on another marketplace of the same
+     account - name the marketplace and the units), `SHIPMENTS_NOT_EXPLAINED` (on some day
+     more units had left FBA than had been ordered on this marketplace up to that day,
+     with 2 days allowed for orders placed just before the period - give the first such
+     day, the largest gap and both totals; the lot is shared with a marketplace or channel
+     DataDoe does not see, or the orders are incomplete), `NOT_CONFIRMED_ONE_MARKETPLACE`,
+     `LEDGER_INCOMPLETE` (far fewer shipments in the ledger than orders: ledger days are
+     missing), `CHECK_PERIOD_TOO_SHORT` (fewer than 14 days to compare; the ledger is still
+     loading), `CHECK_STARTS_AFTER_ANCHOR`, `CHECK_NOT_RUN`.
+   - Flag `LOTS_EXHAUSTED`: the lots are used up - the list is missing the next lot. No
+     row is proposed from that day on and the stored rows there are left alone. Show the
+     day and ask for the next lot. Rows before that day are still valid.
    - Flag `NO_STORED_COST_BEFORE_ANCHOR`: no cost applied on `start_date`; the first row is
      added there.
    - `questions` keep a SKU out of the write until the user answers:
@@ -301,39 +353,52 @@ Say these when they apply to the account in front of you, not as a list in every
 
 10. Show the preview (output format) in three groups: **ready to write**
     (`ready_to_write` true), **needs your answer** (open questions: show the rows and the
-    question), **not written** (failed a check, with the reason). Per SKU: the lots, what
-    was counted, the proposed rows, and about how much the cost of goods changes for the
-    counted days (when no cost applied before, say that those days had no cost at all, so
-    the whole amount is new; pending and off-Amazon units are in the figure, DataDoe's
-    profit tables add them when they ship or not at all). Mark a change dated in the last
-    3 days as provisional: a pending order can still be cancelled, and the next run then
-    moves the date. End with the line that asks for `apply`, counting only the rows of the
-    ready SKUs. If nothing differs, say that the stored costs already match the lots and
-    stop.
+    question), **not written** (a blocker or a stop from an earlier step, with the reason
+    and its numbers). Per SKU: the lots, what was counted, the proposed rows, and about how
+    much the cost of goods changes for the counted days (when no cost applied before, say
+    that those days had no cost at all, so the whole amount is new; pending and off-Amazon
+    units are in the figure, DataDoe's profit tables add them when they ship or not at
+    all). Mark a change dated in the last 3 days as provisional: a pending order can still
+    be cancelled, and the next run then moves the date. End with the line that asks for
+    `apply`, counting only the rows of the ready SKUs. If nothing differs, say that the
+    stored costs already match the lots and stop.
 
 ### Phase 4 - Apply (only after `apply`)
 
-11. On the word `apply`: if the lots changed since the preview, or more than 15 minutes
-    passed, repeat steps 5 to 10 first. Otherwise call `cogs_upsert` for the ready SKUs
-    only, `accountType: "SELLER"`, `asin` from step 8, `costCurrency` = the marketplace
-    currency.
+11. On the word `apply`:
+    - **Read the stored costs again first, every time** (step 5, a fresh export) and run
+      the calculator again with them. Compare with the preview the user approved: the same
+      rows (date, costs, add or overwrite), the same values they replace and the same
+      supplier names. Anything different means a cost was edited in DataDoe after the
+      preview: show the new preview, say what changed, and wait for a new `apply`. If the
+      lots changed since the preview, start again from step 2.
+    - Only an unchanged plan is written: call `cogs_upsert` for the ready SKUs,
+      `accountType: "SELLER"`, `asin` from step 9, `costCurrency` = the marketplace
+      currency, `itemSupplierName` per row as the Configuration says.
     - **All rows of one SKU go in one call.** A blended row without the row of the next
       day would leave the blended cost on every later sale. Pack whole SKUs into calls of
       at most 25 rows. A SKU with more than 25 rows gets calls of its own, oldest dates
       first.
     - The user can leave out a whole SKU, never single rows of a SKU.
-    - On HTTP 429 wait for the `Retry-After` time and send the same call again - the same
-      rows overwrite themselves, so a repeat is safe. On any other error stop, show the
-      message, and say which SKUs are stored and which are not. For a SKU that was only
-      partly stored (more than 25 rows), say that its costs after the last stored date are
-      wrong until the rest is written.
+    - On HTTP 429 wait for the `Retry-After` time and send the same call again. On a clear
+      rejection (an error that names the problem) stop, show the message, and say which
+      SKUs are stored and which are not.
+    - **A call with no clear answer** (a timeout, a lost connection, an error that does not
+      say the rows were rejected) may or may not have been stored. Do not report it as
+      failed and do not send it again blindly: read the stored costs fresh and compare the
+      rows of that call. All there: it was stored. None there: it was not; send it once
+      more. If the read fails too, name the call's SKUs as **not verified** and stop - no
+      later call of those SKUs goes out before their state is known.
+    - For a SKU that was only partly stored (more than 25 rows), say that its costs after
+      the last stored date are wrong until the rest is written.
 12. **Check what was stored.** Read the stored costs again as in step 5 (a fresh export
     with a new `limit`) and run the calculator again with them. It must propose no row for
-    the SKUs just written; if it does, show those rows and say the write is incomplete.
-    Then offer one check in the data: Order Line Items for one changeover day, `item_status
-    = Shipped`, grouped by `date` - the sum of `cogs_total_value` divided by the sum of
-    `quantity` is the cost of that day (item plus shipping, to the cent). If it does not
-    show the new cost yet, say so; do not write again.
+    the SKUs just written - that includes the row of the day after every blended day. If
+    it proposes one, show it and say the write is incomplete. Then offer one check in the
+    data: Order Line Items for one changeover day, `item_status = Shipped`, grouped by
+    `date` - the sum of `cogs_total_value` divided by the sum of `quantity` is the cost of
+    that day (item plus shipping, to the cent). If it does not show the new cost yet, say
+    so; do not write again.
 
 ## Output format
 
@@ -346,6 +411,7 @@ Lots
   {lot}   {units at start} units   {cost} + {shipping}   ran out {date}
   {lot}   {units at start} units   {cost} + {shipping}   in use, {n} left (about {date} at {pace} a day)
 Counted since {start_date}: {sold} sold{, of them {m} merchant-fulfilled}{, {o} off Amazon}; {x} removed, lost or damaged; {r} back to sellable stock
+Checked since {check start}: {a} ordered here, {b} shipped by Amazon; no orders on other marketplaces; you confirmed it is sold here only
 Cost rows
   {date}   {cost} + {shipping}   add         now {old cost}   blended: {a} from {lot}, {b} from {lot}
   {date}   {cost} + {shipping}   add         now {old cost}
@@ -357,7 +423,7 @@ NEEDS YOUR ANSWER
 {sku} - {question in one sentence}; {rows as above, not counted below}
 
 NOT WRITTEN
-{sku} - {reason in one sentence, with the two numbers of the check}
+{sku} - {reason in one sentence, with its numbers}
 
 Reply "apply" to write {N} rows for {K} SKUs. Nothing is written until then, and no cost is deleted.
 ```
@@ -375,9 +441,9 @@ Next: add a row to your lot list when the next shipment is ordered, and run this
 A scheduled run reads and reports; it does not write, because nobody is there to reply
 `apply`. Send the same preview, shortened to the SKUs with something to do: a lot that ran
 out, a lot that runs out within 14 days at the current pace, a SKU with no next lot in the
-list, a SKU with a question, a SKU that failed a check. End with: "Open a chat, ask for the
-lot costs and reply apply to write these rows." Say nothing when nothing changed, if the
-user asked for a quiet mode.
+list, a SKU with a question, a SKU that is blocked. End with: "Open a chat, ask for the lot
+costs and reply apply to write these rows." Say nothing when nothing changed, if the user
+asked for a quiet mode.
 
 Move `start_date` forward every few months: the lot in use and the units left on a recent
 day. The ledger keeps a limited number of days (step 4), and a shorter count is faster to
@@ -386,8 +452,9 @@ read and to check.
 ## Worked example (illustrative)
 
 A headlamp, SKU `HL-400`, one marketplace, USD. The seller's list: lot `PO-17`, 500 units
-at 6.20 + 0.80, with 120 left on 1 March; lot `PO-21`, 800 units at 6.90 + 0.80. Stored in
-DataDoe: 6.20 + 0.80 from last year, and a planned row of 6.90 + 0.80 on 20 March.
+at 6.20 + 0.80, with 120 left on 1 March; lot `PO-21`, 800 units at 6.90 + 0.80. The seller
+confirms the SKU is sold on this marketplace only. Stored in DataDoe: 6.20 + 0.80 from last
+year, and a planned row of 6.90 + 0.80 on 20 March.
 
 Counted from 1 March to the data day, 27 March: 15 sold every day, 6 units removed on 3
 March, 2 sellable returns on 5 March. After 7 March, 120 - 105 - 6 + 2 = 11 units of
@@ -398,35 +465,46 @@ March, 2 sellable returns on 5 March. After 7 March, 120 - 105 - 6 + 2 = 11 unit
 - 20 March: the planned row already carries 6.90 + 0.80, the right cost for that day.
   Nothing to do.
 
+The check: since late January this marketplace's orders and the ledger's shipments move
+together, the shipments a day behind; no other marketplace has orders of the SKU.
+
 Until now DataDoe charged 6.20 + 0.80 up to 19 March. Cost of goods for the counted days
 goes up by about 118.30 USD: 15 x 0.1867 on 8 March, and 15 x 0.70 on each of the 11 days
-from 9 to 19 March. After `apply`, the two rows go out in one call. The stored costs are
-read again (the 8 March row now shows as 6.39) and a second run of the calculation finds
-nothing left to change. The planned row stays.
+from 9 to 19 March. On `apply` the stored costs are read once more and are unchanged, so
+the two rows go out in one call. Then the costs are read again (the 8 March row now shows
+as 6.39) and a second run of the calculation finds nothing left to change. The planned row
+stays.
 
 ## Quality self-check
 
 - Did every SKU get a `start_date` and the units left on that day from the user, not from
   a guess?
+- Did the user say clearly that the SKU is sold on this marketplace only, and did I look
+  for its orders on every other seller account of the organization?
+- Did I pass the check data to the calculator, and keep every SKU with a blocker out of
+  the write, whatever the user asked?
 - Are sales counted by order date from Order Line Items, with cancelled lines out and
   pending lines in?
 - Are the other movements taken from the ledger with `disposition = SELLABLE` only, and
   are receipts and transfers left out?
-- Did I compare orders and ledger shipments in the check window, and keep a SKU with a
-  shared lot out of the write, whatever the user asked?
 - Is the SKU sold under one ASIN, and do the rows go under that ASIN, in the marketplace
-  currency, with the stored supplier name?
+  currency?
+- Does every overwritten row carry the supplier name of that same row, and no row a name
+  copied from another date?
 - Is `start_date` on or after the first day the ledger holds?
 - Was every read of the cost table a fresh one (a `limit` not used in the last 15
   minutes), and was no export cut off at its `limit`?
 - Does `units_sold` in the calculator's result equal my count from the orders?
-- Is there a blended row on a day that used two lots, and the new lot's cost on the next
-  day, both in the same call?
-- Did I leave the seller's future rows and the rows before `start_date` alone?
+- Is there a blended row on a day that used two lots, and a row with the new lot's cost on
+  the next day, both in the same call?
+- Did I leave the seller's future rows, the rows before `start_date` and the rows after
+  the last lot ran out alone?
 - Did I keep SKUs with an open question out of the write and out of the row count?
 - Did I show every row before writing, and write only after the word `apply`?
+- Right before writing, did I read the stored costs again and find the plan unchanged?
 - After writing, did a second run of the calculation with freshly read costs propose
   nothing?
+- For a call without a clear answer, did I read back before calling it stored or failed?
 - Did I avoid `cogs_delete` entirely?
 
 ## Common mistakes
@@ -441,19 +519,28 @@ nothing left to change. The planned row stays.
   sellable stock; only `SELLABLE` rows move the lot.
 - Writing the new lot's cost from the changeover day itself. The units of the old lot sold
   that morning then get the new cost. Blend that day.
-- Writing the blended row and not the row of the next day. Every later sale then gets the
-  blended cost.
+- Writing the blended row and not the row of the next day - or skipping that row because
+  the new cost is almost the same. Every later sale then gets the blended cost.
+- Putting a cost on the days after the last lot in the list ran out. No lot says what
+  those units cost; ask for the next lot.
+- Comparing totals of orders and shipments with a tolerance and calling the lot unshared.
+  A few units sold on another marketplace fit inside any tolerance; look for the other
+  marketplace's orders and ask the seller.
 - Deleting a planned row that turned out too early. Overwrite it with the cost that is
   right for its date; a delete with too few filters removes far more.
 - Writing a row under a new ASIN or without one. DataDoe matches on SKU and ASIN; a row
   under another ASIN gives the sale no cost.
+- Sending one supplier name for the whole SKU. An overwrite then puts the wrong supplier
+  on a row from another shipment.
 - Reading the cost table with the same export twice within 15 minutes. The second read
   returns the first file, also when a cost was written in between: a recalculation then
   works from costs that are no longer the stored ones.
+- Writing the plan from a preview that is minutes old without reading the costs again.
+  An edit made in DataDoe in between is overwritten unseen.
 - Reporting a row as "not stored" because 6.3867 reads back as 6.39. Exports show two
   decimals.
-- Writing for a SKU whose units also sell on another marketplace of the same account. The
-  lot is shared; one marketplace's orders see only part of it.
+- Sending a call again after a timeout without reading back, or calling it failed. It may
+  have been stored.
 - Running this next to another process that writes costs for the same SKU. Each run
   overwrites the other's rows. One writer per SKU.
 

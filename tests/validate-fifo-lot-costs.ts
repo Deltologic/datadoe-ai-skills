@@ -3,9 +3,13 @@ import path from 'node:path';
 
 /**
  * The fifo-lot-cost-updater skill ships a small Python calculator that decides which cost
- * rows get written. Its own self-test covers the lot logic (blended changeover day, stale
- * rows overwritten, nothing proposed twice, total equal to exact FIFO). Run it here so a
- * change to the script cannot land untested. Skipped with a warning when python3 is missing.
+ * rows get written. Its own self-test covers the lot logic (blended changeover day, the row
+ * of the day after, stale rows overwritten, nothing proposed after the last lot, the
+ * shared-lot check, nothing proposed twice, total equal to FIFO). Run it here so a change
+ * to the script cannot land untested.
+ *
+ * In CI a missing python3 fails the test: a runner image without Python must not remove
+ * this coverage silently. A local run without python3 is skipped with a warning.
  */
 
 const script = path.resolve(
@@ -22,6 +26,11 @@ describe('fifo-lot-cost-updater calculator', () => {
     const run = spawnSync('python3', [script, '--selftest'], { encoding: 'utf8' });
 
     if (run.error && (run.error as NodeJS.ErrnoException).code === 'ENOENT') {
+      if (process.env.CI) {
+        throw new Error(
+          'python3 was not found on this CI runner, so the calculator self-test did not run. Install Python 3 on the runner or add a setup step to the workflow.',
+        );
+      }
       console.warn('validate-fifo-lot-costs: python3 not found; skipping the calculator self-test.');
       return;
     }
