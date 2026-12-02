@@ -7,7 +7,7 @@
 **Open-source Agent Skills for Amazon sellers and vendors: PPC and Amazon Ads, profit, inventory, listings and account health.**<br/>
 Each skill turns one prompt in Claude, ChatGPT, Cursor, Claude Code or Codex into a report, an alert, a dashboard or a working app.<br/>
 They read your live Seller Central, Vendor Central and Amazon Ads data through the [DataDoe MCP server](https://github.com/Deltologic/datadoe-mcp).<br/>
-Write skills preview every change with a dry run and change your account only after your OK.
+Write skills show every change first and make it only after your OK.
 
 <br/>
 
@@ -90,12 +90,12 @@ npx skills@latest add Deltologic/datadoe-ai-skills --skill ppc-wasted-spend-watc
 
 ## Available Skills
 
-<img src=".github/readme/catalog.svg" width="100%" alt="Amazon seller AI skills by topic: reporting, profit and finance, account health, PPC and Amazon Ads, inventory, listings and content, search and SEO; the PPC write skills that change Amazon Ads after your OK are filled"/>
+<img src=".github/readme/catalog.svg" width="100%" alt="Amazon seller AI skills by topic: reporting, profit and finance, account health, PPC and Amazon Ads, inventory, listings and content, search and SEO; the write skills, which change something only after your OK, are filled"/>
 
 <details>
 <summary><b>Full skills table</b>: access, interface, output, what each skill builds and who it is for</summary>
 
-**Access:** 🔍 **Read-only** - only reads your data, never changes anything on Amazon. ✍️ **Write (approval-gated)** - can change your account, but always previews with a dry run first and applies only on your explicit approval; you stay in full control.
+**Access:** 🔍 **Read-only** - only reads your data, never changes anything on Amazon. ✍️ **Write (approval-gated)** - can change your Amazon Ads account or the unit costs stored in DataDoe, but always shows the change first (a dry run for Amazon changes) and applies it only on your explicit approval; you stay in full control.
 
 **Interface:** 🔌 **MCP** - runs in any MCP client (Claude, ChatGPT, Cursor, Claude Code). 🧩 **API** - builds on the DataDoe REST API. 🔀 **Both** - MCP-first with a REST fallback.
 
@@ -118,6 +118,7 @@ npx skills@latest add Deltologic/datadoe-ai-skills --skill ppc-wasted-spend-watc
 | `vendor-pnl-dashboard` | 🔍 Read-only | 🔌 MCP | 📊 Report | Profit & Finance | A Vendor Central P&L dashboard - shipped revenue, net revenue after ads, ad spend, ad revenue, TACoS, ACoS, ROAS and impressions with month-over-month badges, revenue and ad-efficiency charts, and a 12-month P&L statement - as a Cowork live artifact or an HTML file, from DataDoe. Offers an updated version with your true vendor margin (what Amazon pays you, co-op, margin after ads) and Net PPM. | Small and mid-size vendors who want a monthly P&L view without paying for an enterprise vendor tool. |
 | `return-refund-analyzer` | 🔍 Read-only | 🔌 MCP | 📊 Report | Profit & Finance | Finds the product families and SKUs losing the most margin to returns and why they come back - the real reasons and the customers' own comments, bucketed into product, listing, sizing and delivery - ranked by money (not return rate) against the store's own return rate, one marketplace at a time, from DataDoe returns, sales and COGS data. | Sellers who want to cut returns where it pays: a money-ranked, reason-diagnosed list that says whether to fix the product, the listing, or the sizing. |
 | `promotions-manager` | 🔍 Read-only | 🔌 MCP | 📊 Report | Profit & Finance | One view of every Amazon promotion - Best Deals, Lightning Deals, Price Discounts, standard / Subscribe & Save / Reorder coupons - with the live calendar and Amazon's own eligibility flags, what each event cost in deal and coupon fees against the sales and profit it added (measured against the products outside the deals; fees are Amazon's previews, marked as estimates until they show in settlements), the deals that did not earn back their own fee, and a rules pre-check (30-day lowest price, minimum discount, overlap, budget, stock, margin) for the next one, from DataDoe promotion, coupon, profit, settlement and listing data. | Sellers who run deals and coupons and want to know which ones paid off, what the next one will cost, and whether it will pass Amazon's rules - before they build it in Seller Central. |
+| `fifo-lot-cost-updater` | ✍️ Write (approval-gated) | 🔌 MCP | ⚡ Action | Profit & Finance | Keeps the unit costs stored in DataDoe in step with your purchase lots, first in, first out: you give the lots (SKU, units, unit cost), it counts the units that left each lot from your orders and your FBA ledger, finds the day each lot ran out and proposes the dated cost rows - a blended cost on the changeover day, the next lot's cost from the day after. A preview first, written only on your approval; it changes costs in DataDoe, nothing on Amazon, and never deletes a cost. For SKUs sold on one marketplace. | Sellers whose unit cost changes with every shipment and who want profit per SKU to use the cost of the lot that was actually sold, without changing dates by hand. |
 | `restock-priority-alert` | 🔍 Read-only | 🔌 MCP | 📊 Report | Inventory | An FBA restock priority list per product - stock and inbound added up over all its SKUs, set against 30-day sales and your lead time - that ranks what is out of stock or will run out before a new shipment arrives, with how many units to ship and by when, next to Amazon's own recommended quantity. From DataDoe's FBA Inventory Health, with Amazon's restock recommendations as the fallback. | Sellers who want a fast weekly restock plan that catches stockouts before they cost sales, without over-ordering. |
 | `fba-stock-restock-planner` | 🔍 Read-only | 🔀 Both | 📊 Report | Inventory | An Excel stock & restock planner for your top ASINs - 30-day sales, a 1.5x restock target, FBA available and inbound units, a yellow column for your own warehouse stock (from your ERP), and the gap with a Critical / Low / OK status - with live formulas and an optional daily refresh, from DataDoe. Offers an updated version with velocity, days of stock left, an order-by date and a lead-time restock target. | Sellers whose warehouse or purchasing team needs one sheet every morning that says which ASINs to order. |
 | `fba-inventory-ledger-report` | 🔍 Read-only | 🔌 MCP | 📊 Report | Inventory | An Excel FBA inventory ledger per SKU across marketplaces - the full ledger per marketplace, every fulfillment-center event, inbound and FC-transfer quantities, and a consolidated per-SKU view - from DataDoe ledger and inventory data. Offers an updated version with a lost & damaged vs reimbursed sheet and a balance check. | European / multi-marketplace sellers who need to see where their units moved between fulfillment centers and countries. |
@@ -137,10 +138,10 @@ npx skills@latest add Deltologic/datadoe-ai-skills --skill ppc-wasted-spend-watc
 
 <img src=".github/readme/write-path.svg" width="100%" alt="How a write skill changes an Amazon account: read live data, find the fix, run a dry run that sends nothing, wait for the user's OK, then apply the change through DataDoe Actions"/>
 
-Three skills change your Amazon Ads account: `ppc-negative-keyword-applier`, `ppc-bid-optimizer-apply` and `ppc-profit-bid-apply`. Every other skill only reads.
+Three skills change your Amazon Ads account: `ppc-negative-keyword-applier`, `ppc-bid-optimizer-apply` and `ppc-profit-bid-apply`. One skill changes the unit costs stored in DataDoe, not anything on Amazon: `fifo-lot-cost-updater`. It shows every cost row first and writes only after you reply `apply`. Every other skill only reads.
 
 > [!IMPORTANT]
-> A write skill always runs a `dryRun` first and shows you every change. Nothing reaches Amazon until you approve it in the chat.
+> A PPC write skill always runs a `dryRun` first and shows you every change. Nothing reaches Amazon until you approve it in the chat.
 
 Action skills use `actions_start` for Amazon lookups, write dry runs, and approved changes. All MCP clients use the standard `/mcp/v1` endpoint. Use `actions_details_schema_get` to check whether an Action reads or writes Amazon data; its `access` field reports `READ` or `WRITE`. A read Action, including Amazon Ads FIND, runs on a Seller or Vendor with Read only or Read and write access. A live write Action needs Read and write. A dry run still validates a write Action on a Read only account and does not queue it.
 
@@ -186,7 +187,7 @@ Yes. Skills marked 🔌 MCP or 🔀 Both run in any AI client connected to the [
 
 ### Can a skill change my Amazon account?
 
-Only the three write skills in [Write skills](#amazon-ppc-write-skills-preview-first-then-your-ok), and only after your OK. Each one runs a dry run first and shows every change. All other skills only read.
+Only the three PPC write skills in [Write skills](#amazon-ppc-write-skills-preview-first-then-your-ok), and only after your OK. Each one runs a dry run first and shows every change. `fifo-lot-cost-updater` writes too, but only unit costs stored in DataDoe, after a preview and your OK. All other skills only read.
 
 ### Do I need an Amazon SP-API developer account?
 

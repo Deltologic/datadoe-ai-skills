@@ -576,7 +576,7 @@ def install() -> str:
 
 
 def catalog(repo: Repo) -> str:
-    """Every skill as a chip in its topic row; filled chips write to Amazon after your OK.
+    """Every skill as a chip in its topic row; filled chips write (to Amazon or to DataDoe costs) after your OK.
 
     Chips fade in once from t=0; their resting state is visible, so a still render shows them all.
     """
@@ -626,7 +626,7 @@ def catalog(repo: Repo) -> str:
         label(20, 32, f"{len(repo.skills)} SKILLS IN {len(cats)} TOPICS"),
         *body_rows,
         f'<text x="20" y="{legend_y}" font-family="{SANS}" font-size="15" fill="{WHITE}" fill-opacity=".75" style="white-space:pre">'
-        f'<tspan fill="{TEAL}">●</tspan> reads your data only     <tspan fill="{TEAL}">✎</tspan> write skill: changes Amazon after a dry run '
+        f'<tspan fill="{TEAL}">●</tspan> reads your data only     <tspan fill="{TEAL}">✎</tspan> write skill: changes data only after a preview '
         f'and your OK</text>',
     ]
     return svg(w, h, "\n".join(body))
