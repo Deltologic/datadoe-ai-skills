@@ -1,12 +1,12 @@
 ---
 name: daily-account-health-check
 description: >-
-  Run a daily Amazon account-health check: Account Health Rating (AHR), order-defect
+  Run a daily Amazon account-health check: account status, Account Health Rating (AHR), order-defect
   rate, late-shipment rate, valid-tracking rate, cancellation rate and policy
   violations - each scored against Amazon's own target and rolled up to a single
   red / amber / green verdict with the exact issues to fix first. Live from DataDoe,
   in chat, no dashboard. Use when the user asks about "account health", "is my
-  account ok", "AHR", "account health rating", "am I at risk of suspension", "order
+  account ok", "account at risk", "AHR", "account health rating", "am I at risk of suspension", "order
   defect rate", "late shipment rate", "policy violations", or a "daily account check".
   For a daily sales, profit and ads report posted to Slack, use Daily Performance Health
   Check instead.
@@ -38,22 +38,29 @@ download.
   rating", "am I at risk of suspension", "order defect rate", "late shipment
   rate", "policy violations".
 
-## The framework. The Five Health Gates
+## The framework. The Six Health Gates
 
 Amazon can restrict selling for different reasons, so check them in order of how
 fast they can hurt you:
 
-1. **Account Health Rating (AHR)** - the master score (Amazon's AHR runs 0-1000;
+1. **Account status** - `seller_account_status`, Amazon's account-level status for the
+   marketplace: NORMAL -> green, AT_RISK -> red, DEACTIVATED -> red, missing -> amber
+   ("not reported"). It is separate from AHR. Seller Central shows the account as "At
+   risk" while a priority action is open, such as a verification request, even with a
+   GREAT AHR and every metric green. Amazon does not send the priority action or its
+   reason, so for AT_RISK tell the user to open Account Health in Seller Central to see
+   the action Amazon needs. Never report the account as healthy while this is AT_RISK.
+2. **Account Health Rating (AHR)** - the master score (Amazon's AHR runs 0-1000;
    >= 200 is healthy). Prefer the `_status` field (e.g. GREAT / GOOD / AT_RISK /
    CRITICAL) - green if healthy, amber if at-risk, red if critical - and fall back
    to the score vs 200 only if status is missing.
-2. **Customer experience** - Order Defect Rate (**both** FBA `seller_order_defect_rate_fba_60d_*`
+3. **Customer experience** - Order Defect Rate (**both** FBA `seller_order_defect_rate_fba_60d_*`
    and seller-fulfilled FBM `seller_order_defect_rate_fbm_60d_*`; render the FBM row n/a
    when `seller_order_defect_rate_fbm_60d_order_count` is 0), Late Shipment Rate,
    Pre-fulfilment Cancellation Rate. Compare each `*_value` to its own `*_target_less_than`
    column and read `*_status` - do NOT hardcode the threshold (Amazon's targets vary by
    account/marketplace; e.g. a real cancellation target of 3.0%, not 2.5%).
-3. **Delivery quality** - Valid Tracking Rate, On-Time Delivery Rate. Compare `*_value`
+4. **Delivery quality** - Valid Tracking Rate, On-Time Delivery Rate. Compare `*_value`
    to `*_target_greater_than` and read `*_status`. These are seller-fulfilled metrics -
    for an FBA-only seller they come back `value = 0` / `status = GOOD` (they don't apply);
    render them **n/a**, not a red zero (see the FBA-only guard in the workflow). Amazon
@@ -62,13 +69,13 @@ fast they can hurt you:
    "below target, not enforced" rule in step 5. Also pull the newer unit-based OTDR,
    `seller_unit_on_time_delivery_rate_14d_*` (value / target_greater_than / status), and
    show it next to the 30-day shipment-based one.
-4. **Policy compliance** - **every** `*_6m_status` policy / complaint category the schema
+5. **Policy compliance** - **every** `*_6m_status` policy / complaint category the schema
    carries, not a named subset: listing policy violations, suspected and received IP
    complaints, product authenticity / condition / safety complaints, food & product safety
    issues, customer product reviews policy violations, restricted product violations,
    documents requests, other policy violations. Each category's target comes from its own
    `*_6m_target_equals` column (0 today, but read it - never hardcode 0).
-5. **Open warnings** - the count of active policy warnings that need action.
+6. **Open warnings** - the count of active policy warnings that need action.
 
 A single red gate outranks five green ones. Report the worst gate first.
 
@@ -106,7 +113,7 @@ A single red gate outranks five green ones. Report the worst gate first.
 3. `exports_create` for source `amazon_seller_performance`, this seller, with an explicit
    **`from`/`to` range of the last 14-30 days** (omitting the range errors; a single day
    is accepted but usually returns 0 rows), `orderByColumn: date DESC`. Ask for these columns:
-   - `date`, `marketplace_country_code`
+   - `date`, `marketplace_country_code`, `seller_account_status`
    - `seller_account_health_rating_6m_score`, `seller_account_health_rating_6m_status`
    - `seller_order_defect_rate_fba_60d_value`, `seller_order_defect_rate_fba_60d_target_less_than`, `seller_order_defect_rate_fba_60d_status`
    - `seller_order_defect_rate_fbm_60d_value`, `seller_order_defect_rate_fbm_60d_target_less_than`, `seller_order_defect_rate_fbm_60d_status`, `seller_order_defect_rate_fbm_60d_order_count` (render n/a when the order count is 0)
@@ -135,7 +142,8 @@ A single red gate outranks five green ones. Report the worst gate first.
    widen the range to 60 days and retry before concluding anything.
 5. Score each gate using the `*_status` field where present (authoritative), mapped as
    GOOD -> green, FAIR -> amber, BAD / POOR -> red (AHR: GREAT / GOOD -> green, AT_RISK ->
-   amber, CRITICAL -> red; unknown -> amber plus the value-vs-target comparison);
+   amber, CRITICAL -> red; account status: NORMAL -> green, AT_RISK / DEACTIVATED -> red,
+   missing -> amber; unknown -> amber plus the value-vs-target comparison);
    otherwise compare `*_value` to its `*_target_less_than` / `*_target_greater_than` /
    `*_target_equals` column - never a hardcoded threshold. **Below target, not enforced:**
    when `*_status` is GOOD but `*_value` fails its own target (observed: On-Time Delivery
@@ -155,6 +163,7 @@ Account Health - {marketplace} - snapshot {date} ({age} days old{, STALE if > 3}
 Overall: {GREEN | AMBER | RED}   AHR {score}
 
 Gate            Metric                     Value     Target          Status
+Status          Account status             {status}  NORMAL          {G/A/R}
 Master          Account Health Rating      {score}   {target/>=200}  {G/A/R}
 Customer        Order Defect Rate (FBA)    {v}%      {target}        {G/A/R}
 Customer        Order Defect Rate (FBM)    {v}%      {target}        {G/A/R or n/a if 0 orders}
@@ -194,6 +203,8 @@ policy violation in Account Health before it compounds.
 ## Quality self-check
 
 - Did I use the latest `date` row only (not sum multiple days)?
+- Did I score `seller_account_status` separately from AHR, and for AT_RISK point the user
+  to Account Health in Seller Central for the open priority action?
 - Did I compare each metric to its own target column, not a hard-coded number?
 - Did I pull a 14-30 day `from`/`to` range, take `MAX(date)`, and print the snapshot's
   age (widening the range when 0 rows came back)?
@@ -214,6 +225,8 @@ policy violation in Account Health before it compounds.
 
 - Averaging metrics across days. Account health is a snapshot - use MAX(date).
 - Treating a green AHR as "all fine" while a policy violation is open.
+- Reporting a GREAT AHR as healthy while `seller_account_status` is AT_RISK - Seller
+  Central shows the account as "At risk" until its priority action is resolved.
 - Reporting raw numbers with no target context (2% ODR means nothing without the
   < 1% target).
 - Hard-coding targets. Amazon can change them; the `*_target_*` columns are canon.
