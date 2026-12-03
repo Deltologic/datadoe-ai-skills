@@ -103,7 +103,7 @@
     <animate attributeName="opacity" values="1;.25;1" dur="2.4s" begin="0.27s" repeatCount="indefinite"/>
   </circle>
   <text x="86" y="395.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="17" font-weight="400" fill="#ffffff">Profit &amp; Finance</text>
-</g><text x="308" y="395.5" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="17" font-weight="700" fill="#00ffdd">6</text>
+</g><text x="308" y="395.5" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="17" font-weight="700" fill="#00ffdd">7</text>
 <path id="in2" d="M 324 428 C 440 428, 470 520, 562 520" fill="none" stroke="#00ffdd" stroke-opacity=".18" stroke-width="1.5"/>
 <path d="M 324 428 C 440 428, 470 520, 562 520" fill="none" stroke="#00ffdd" stroke-opacity=".5" stroke-width="1.5" stroke-dasharray="3 14">
   <animate attributeName="stroke-dashoffset" from="34" to="0" dur="1.2s" repeatCount="indefinite"/>
