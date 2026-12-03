@@ -105,7 +105,7 @@ REQUIRED = {
                          "reconciled_quantity", "unreconciled_quantity"),
     "found": ("date", "fnsku", "units"),
     "refunds": ("amazon_order_id", "sku", "child_asin", "currency", "marketplace_country_code",
-                "refunded", "refund_date", "last_refund_date"),
+                "transaction_posted_date", "date", "refunded"),
     "returns": ("amazon_order_id", "sku", "child_asin", "units", "first_return"),
     "removal_shipments": ("fba_removal_order_id", "sku", "fnsku", "disposition", "request_date",
                           "shipment_date", "removal_shipment_no", "shipped_quantity", "carrier",
@@ -121,7 +121,7 @@ DATE_COLUMNS = {
     "reimbursements_customer_returns": ("date",),
     "warehouse_events": ("date",),
     "found": ("date",),
-    "refunds": ("refund_date", "last_refund_date"),
+    "refunds": ("transaction_posted_date", "date"),
     "returns": ("first_return",),
     "removal_shipments": ("request_date", "shipment_date"),
     "costs": ("from",),
@@ -773,7 +773,8 @@ def check_inbound(run, files, today, policy, confirmed, store):
             line = {"sku": sku, "fnsku": fnsku or reimb.fnsku_by_sku.get(sku, ""),
                     "asin": row["asin"], "shipped": row["shipped"], "received": row["received"]}
             if row["received"] < row["shipped"]:
-                line.update(short=row["shipped"] - row["received"], possibly_paid=0.0)
+                line.update(short=row["shipped"] - row["received"], could_be_paid=0.0,
+                            possibly_paid=0.0)
                 short.append(line)
             elif row["received"] > row["shipped"]:
                 line["extra"] = row["received"] - row["shipped"]
@@ -803,28 +804,29 @@ def check_inbound(run, files, today, policy, confirmed, store):
     # could be for: line by line, the shipments that had arrived and are short at least the
     # units paid for that FNSKU. A line that no shipment here is short enough for paid for a
     # shipment that is not judged here, and is shown on none.
-    shown = collections.Counter()
+    # A payment is shown in full wherever it could belong, whatever else is shown there: two
+    # payments that could each be for the same shortage are both listed. Only the quantity
+    # worked out from them is capped, at the shortage.
+    marked = collections.Counter()                  # FNSKU -> units marked on shipments
+    paying = collections.Counter()                  # FNSKU -> units of the payments shown
     for payment in reimb.payments("Lost_Inbound"):
         counts["lost_inbound_payments"] += 1
         arrived = [sid for sid in order if arrival[sid] <= payment["date"]]
         marks = collections.OrderedDict()
         for fnsku, quantity in payment["items"].items():
-            marked = 0.0
             for sid in arrived:
                 if shortage[sid].get(fnsku, 0.0) < quantity - 1e-9:
                     continue
                 left = quantity
                 for line in state[sid]["short"]:
-                    take = min(open_units(line), left) if line["fnsku"] == fnsku else 0.0
-                    if take > 1e-9:
-                        line["possibly_paid"] += take
-                        left -= take
-                        marked += take
+                    part = min(line["short"], left) if line["fnsku"] == fnsku else 0.0
+                    if part > 1e-9:
+                        line["could_be_paid"] += part
+                        left -= part
                         per_sku = marks.setdefault(sid, collections.OrderedDict())
-                        per_sku[(line["sku"], fnsku)] = per_sku.get((line["sku"], fnsku), 0.0) + take
-            # one payment line pays its units once, however many shipments it is shown on
-            shown["units_marked"] += marked
-            shown["paid_at_most"] += min(marked, quantity)
+                        per_sku[(line["sku"], fnsku)] = per_sku.get((line["sku"], fnsku), 0.0) + part
+            if any((sku_fnsku[1] == fnsku) for per_sku in marks.values() for sku_fnsku in per_sku):
+                paying[fnsku] += quantity
         if not marks:
             counts["lost_inbound_payments_not_shown"] += 1
             continue
@@ -838,6 +840,14 @@ def check_inbound(run, files, today, policy, confirmed, store):
                 "shown_on_other_shipments": len(marks) - 1,
                 "lines": [{"sku": sku, "fnsku": fnsku, "units": whole(quantity)}
                           for (sku, fnsku), quantity in per_sku.items()]})
+    for sid in order:
+        for line in state[sid]["short"]:
+            line["possibly_paid"] = min(line["short"], line["could_be_paid"])
+            if line["fnsku"]:
+                marked[line["fnsku"]] += line["possibly_paid"]
+    # one payment pays its units once, however many shipments it is shown on
+    shown = {"units_marked": sum(marked.values()),
+             "paid_at_most": sum(min(units_marked, paying[fnsku]) for fnsku, units_marked in marked.items())}
 
     names = ("to_claim", "nothing_received", "still_receiving", "possibly_paid")
     lists = {name: [] for name in names}
@@ -872,6 +882,7 @@ def check_inbound(run, files, today, policy, confirmed, store):
             rows.append({"sku": line["sku"], "fnsku": line["fnsku"], "asin": line["asin"],
                          "shipped": whole(line["shipped"]), "received": whole(line["received"]),
                          "short": whole(line["short"]),
+                         "units_of_the_payments_shown": whole(line["could_be_paid"]),
                          "possibly_paid": whole(line["possibly_paid"]),
                          "open": whole(open_units(line)),
                          "unit_value": value["unit_value"] if value else None,
@@ -896,6 +907,7 @@ def check_inbound(run, files, today, policy, confirmed, store):
                 "units_shipped": whole(ship["shipped"]), "units_received": whole(ship["received"]),
                 "short_units": whole(short_total),
                 "possibly_paid_units": whole(short_total - claimable),
+                "units_of_the_payments_shown": whole(sum(l["could_be_paid"] for l in entry["short"])),
                 "open_units": whole(claimable),
                 "extra_units_other_skus": whole(line_extra),
                 "extra_units_not_on_the_plan": whole(ship["unplanned"]),
@@ -1195,14 +1207,14 @@ def check_warehouse(run, files, today, policy, confirmed, store):
 
 # ---------------------------------------------------------------- customer returns
 
-def take_one(pool, sku, asin, by):
-    """Takes one unit from a pool of {sku, asin, units}: by the same SKU, or the same ASIN."""
+def take_all(pool, sku):
+    """Takes every unit of the SKU from a pool of {sku, asin, units}; returns how many."""
+    taken = 0.0
     for entry in pool:
-        same = entry["sku"] == sku if by == "sku" else bool(asin) and entry["asin"] == asin
-        if same and entry["units"] >= 1 - 1e-9:
-            entry["units"] -= 1
-            return True
-    return False
+        if entry["sku"] == sku:
+            taken += entry["units"]
+            entry["units"] = 0.0
+    return int(taken + 1e-9)
 
 
 def check_customer_returns(run, files, today, store, overrides):
@@ -1263,25 +1275,24 @@ def check_customer_returns(run, files, today, store, overrides):
                 {"sku": clean(row.get("sku")), "asin": clean(row.get("child_asin")), "units": 1.0})
 
     counts = collections.Counter()
+    # One refund line per order and SKU, holding its refunds by the day they were posted:
+    # every posting day has its own claim window.
     refunds, seen = collections.OrderedDict(), set()
     for row in data["refunds"]:
-        key = tuple(clean(row.get(c)) for c in ("amazon_order_id", "sku", "refunded", "refund_date",
-                                                "marketplace_country_code"))
-        amount, first = num(row.get("refunded")), day_or_none(row.get("refund_date"))
+        key = tuple(clean(row.get(c)) for c in REQUIRED["refunds"])
+        amount, posted = num(row.get("refunded")), day_or_none(row.get("transaction_posted_date"))
         if key in seen:
-            continue
+            continue                    # the same row from two files: the parts overlap
         seen.add(key)
-        if not key[0] or amount is None or first is None:
+        if not key[0] or amount is None or posted is None:
             counts["refund_rows_without_order_amount_or_date"] += 1
             continue
-        last = day_or_none(row.get("last_refund_date")) or first
         entry = refunds.setdefault((key[0], key[1]),
-                                   {"refunded": 0.0, "first": first, "last": last,
-                                    "asin": clean(row.get("child_asin")),
+                                   {"asin": clean(row.get("child_asin")),
                                     "currency": clean(row.get("currency")),
-                                    "country": clean(row.get("marketplace_country_code"))})
-        entry["refunded"] += amount
-        entry["first"], entry["last"] = min(entry["first"], first), max(entry["last"], last)
+                                    "country": clean(row.get("marketplace_country_code")),
+                                    "posted": collections.defaultdict(float)})
+        entry["posted"][posted] += -amount          # positive: refunded to the customer
 
     names = ("to_check", "to_verify", "reimbursed_with_nothing_paid")
     lists = {name: [] for name in names}
@@ -1289,49 +1300,98 @@ def check_customer_returns(run, files, today, store, overrides):
     windows, unconfirmed = {}, set()
     by_order = collections.defaultdict(list)
     for (order, sku), entry in refunds.items():
-        amount = -entry["refunded"]
         key = store_key(entry["country"] or store)
         policy, confirmed = policy_for(key, overrides)
-        opens = entry["first"] + dt.timedelta(days=policy["returns_open_days"])
-        deadline = entry["first"] + dt.timedelta(days=policy["returns_close_days"])
-        if amount < 0.005:
-            outside = "no_item_amount_refunded"
-        else:
+        # money taken back from the customer comes off the refund posted last before it
+        kept = []
+        carried = 0.0
+        for day, amount in sorted(entry["posted"].items()):
+            amount -= carried
+            carried = 0.0
+            while amount < 0 and kept:
+                cut = min(kept[-1][1], -amount)
+                kept[-1][1] -= cut
+                amount += cut
+                if kept[-1][1] < 0.005:
+                    kept.pop()
+            if amount < 0:
+                carried = -amount
+            elif amount >= 0.005:
+                kept.append([day, amount])
+        events = []
+        for day, amount in kept:
+            opens = day + dt.timedelta(days=policy["returns_open_days"])
+            deadline = day + dt.timedelta(days=policy["returns_close_days"])
+            events.append({"refunded": money(amount), "refund_date": day.isoformat(),
+                           "claim_from": opens.isoformat(), "file_by": deadline.isoformat(),
+                           "days_left": (deadline - today).days,
+                           "urgent": (deadline - today).days <= URGENT_DAYS_SHORT,
+                           "outside": "past_the_window" if deadline < today
+                           else "too_early_to_claim" if opens > today else None})
+        if events:
             windows[key] = {"open_day": policy["returns_open_days"],
                             "last_day": policy["returns_close_days"], "policy_confirmed": confirmed}
             if not confirmed:
                 unconfirmed.add(key)
-            outside = "past_the_window" if deadline < today \
-                else "too_early_to_claim" if opens > today else None
-        # every refund line of the order takes part in the matching, also one that is not
-        # listed: its return or payment is its own, not another line's
+        # every refund line of the order takes part in the matching, also one with nothing
+        # to list: its return or payment is its own, not another line's
         by_order[order].append({"order_id": order, "sku": sku, "asin": entry["asin"],
-                                "marketplace": key, "refunded": money(amount),
-                                "currency": entry["currency"],
-                                "refund_date": entry["first"].isoformat(),
-                                "more_refunds_until": entry["last"].isoformat()
-                                if entry["last"] != entry["first"] else None,
-                                "claim_from": opens.isoformat(), "file_by": deadline.isoformat(),
-                                "days_left": (deadline - today).days,
-                                "urgent": (deadline - today).days <= URGENT_DAYS_SHORT,
-                                "first": entry["first"], "outside": outside})
+                                "marketplace": key, "currency": entry["currency"],
+                                "first": min(entry["posted"]), "events": events})
+    alias_text = {"returned": "a return of SKU %s, another SKU of the same ASIN",
+                  "reimbursed": "a reimbursement for SKU %s, another SKU of the same ASIN",
+                  "reimbursed_with_nothing_paid": "a reimbursement of 0.00 for SKU %s, another SKU "
+                                                  "of the same ASIN"}
     for order, lines in by_order.items():
-        # One return or payment unit settles one refund line: a line with the same SKU first,
-        # then one with the same ASIN (the same product under another SKU). Nothing else is
-        # matched.
         pools = (("returned", returned.get(order, [])), ("reimbursed", paid.get(order, [])),
                  ("reimbursed_with_nothing_paid", ruled.get(order, [])))
-        for by in ("sku", "asin"):
-            for state, pool in pools:
-                for line in lines:
-                    if "state" not in line and take_one(pool, line["sku"], line["asin"], by):
-                        line["state"] = state if by == "sku" or state != "returned" \
-                            else "returned_under_another_sku_of_the_asin"
-        # What is left on the order and belongs to none of its refund lines, by SKU or by
-        # ASIN, may be for a line that is still open: those lines are shown to verify. More
-        # units of a SKU that has its own refund line are that line's, and change nothing.
         skus = {line["sku"] for line in lines}
         asins = {line["asin"] for line in lines if line["asin"]}
+        # 1. The returns and payments of a SKU belong to the refund line of that SKU, all of
+        #    them: they settle no other line. One unit settles one refund (one posting day).
+        #    With fewer units than refunds the data does not say which refund a unit was
+        #    for, so the line is shown to verify.
+        for line in lines:
+            line["needs"] = max(len(line["events"]), 1)
+            own = {state: take_all(pool, line["sku"]) for state, pool in pools}
+            good = own["returned"] + own["reimbursed"]
+            line["own"] = good + own["reimbursed_with_nothing_paid"]
+            if good >= line["needs"]:
+                line["state"] = "returned" if own["returned"] else "reimbursed"
+            elif not good and own["reimbursed_with_nothing_paid"] >= line["needs"]:
+                line["state"] = "reimbursed_with_nothing_paid"
+            elif line["own"]:
+                found = ["%d returned unit(s)" % own["returned"] if own["returned"] else "",
+                         "%d reimbursed unit(s)" % own["reimbursed"] if own["reimbursed"] else "",
+                         "%d reimbursement(s) of 0.00" % own["reimbursed_with_nothing_paid"]
+                         if own["reimbursed_with_nothing_paid"] else ""]
+                line["maybe"] = ["%d refunds of this line; for its SKU the order has %s"
+                                 % (line["needs"], ", ".join(text for text in found if text))]
+        # 2. A return or payment under a SKU that has no refund line on the order, with the
+        #    ASIN of an open line: the same product under another SKU. It settles the open
+        #    lines of that ASIN when there is a unit for each of them. With fewer units it is
+        #    not known which line it belongs to: they are shown to verify.
+        for state, pool in pools:
+            aliases = collections.OrderedDict()
+            for e in pool:
+                if e["units"] >= 1 - 1e-9 and e["sku"] not in skus and e["asin"] in asins:
+                    aliases.setdefault(e["asin"], []).append(e)
+            for asin, found in aliases.items():
+                still_open = [line for line in lines
+                              if "state" not in line and not line["own"] and line["asin"] == asin]
+                if not still_open:
+                    continue
+                if int(sum(e["units"] for e in found) + 1e-9) >= sum(line["needs"] for line in still_open):
+                    for line in still_open:
+                        line["state"] = "returned_under_another_sku_of_the_asin" \
+                            if state == "returned" else state
+                else:
+                    for line in still_open:
+                        line.setdefault("maybe", []).extend(alias_text[state] % e["sku"] for e in found)
+                for e in found:
+                    e["units"] = 0.0
+        # 3. What is left on the order and belongs to none of its refund lines, by SKU or by
+        #    ASIN, may be for a line that is still open: those lines are shown to verify.
         left = [text % e["sku"]
                 for text, pool in (("a return of SKU %s", pools[0][1]),
                                    ("a reimbursement for SKU %s", pools[1][1]),
@@ -1339,23 +1399,38 @@ def check_customer_returns(run, files, today, store, overrides):
                 for e in pool
                 if e["units"] >= 1 - 1e-9 and e["sku"] not in skus and e["asin"] not in asins]
         for line in lines:
-            first, state, outside = line.pop("first"), line.pop("state", None), line.pop("outside")
-            if outside:
-                counts[outside] += 1
+            first, state, events = line.pop("first"), line.pop("state", None), line.pop("events")
+            del line["needs"], line["own"]
+            maybe = line.pop("maybe", []) + left
+            if not events:
+                counts["no_item_amount_refunded"] += 1
                 continue
             if state in ("returned", "returned_under_another_sku_of_the_asin", "reimbursed"):
                 counts[state] += 1
                 continue
+            # each refund has the window of the day it was posted
+            inside = []
+            for event in events:
+                outside = event.pop("outside")
+                if outside:
+                    counts[outside] += 1
+                else:
+                    inside.append(event)
+            if not inside:
+                continue
             if history_first > first - dt.timedelta(days=RETURN_LOOKBACK_DAYS):
                 counts["returns_history_too_short"] += 1
                 continue
-            if state is None and left:
+            if state is None and maybe:
                 state = "to_verify"
-                line["also_on_this_order"] = left
             name = state or "to_check"
-            counts[name] += 1
-            lists[name].append(line)
-            add_money(totals[name], line["currency"], line["refunded"])
+            for event in inside:
+                item = dict(line, **event)
+                if name == "to_verify":
+                    item["also_on_this_order"] = maybe
+                counts[name] += 1
+                lists[name].append(item)
+                add_money(totals[name], item["currency"], item["refunded"])
     notes = [not_confirmed_note(key) for key in sorted(unconfirmed)]
     if not_verified:
         notes.append({"code": "MARKETPLACES_NOT_VERIFIED",
@@ -1380,7 +1455,8 @@ def check_customer_returns(run, files, today, store, overrides):
         rows.sort(key=lambda i: (i["currency"], -i["refunded"], i["days_left"], i["order_id"], i["sku"]))
         result[name] = rows
         result["totals"][name] = {"orders": len({i["order_id"] for i in rows}),
-                                  "order_lines": len(rows), "refunded": totals[name],
+                                  "order_lines": len({(i["order_id"], i["sku"]) for i in rows}),
+                                  "refunds": len(rows), "refunded": totals[name],
                                   "urgent": sum(1 for i in rows if i["urgent"])}
     return result
 
@@ -1941,6 +2017,23 @@ def selftest():
                      and i["net_missing_units_at_most"] == 5 for i in r["possibly_paid"])
              and r["totals"]["payments_shown"] == {"payments": 1, "units_marked_on_shipments": 10,
                                                    "of_those_paid_at_most": 5}, str(r))
+        r = inbound(five, five_lines, five_receipts,
+                    worth + [lost("2026-11-01", "R1", "C1", A, 5), lost("2026-11-05", "R2", "C2", A, 5)])
+        case("inbound two payments that could each be for two shipments are all shown on both",
+             [i["shipment_id"] for i in r["possibly_paid"]] == ["S1", "S2"]
+             and all([p["reimbursement_id"] for p in i["payments_that_may_be_for_this_shipment"]] == ["R1", "R2"]
+                     and i["cases_to_check"] == ["C1", "C2"] and i["possibly_paid_units"] == 5
+                     and i["units_of_the_payments_shown"] == 10 and i["net_missing_units_at_most"] == 5
+                     for i in r["possibly_paid"])
+             and r["totals"]["payments_shown"] == {"payments": 2, "units_marked_on_shipments": 10,
+                                                   "of_those_paid_at_most": 10}, str(r))
+        r = inbound([closed], lines, receipts,
+                    worth + [lost("2026-10-01", "R1", "C1", A, 10), lost("2026-10-05", "R2", "C2", A, 4)])
+        case("inbound a payment is shown also when another already covers the shortage",
+             [p["reimbursement_id"] for p in r["possibly_paid"][0]["payments_that_may_be_for_this_shipment"]]
+             == ["R1", "R2"] and r["possibly_paid"][0]["possibly_paid_units"] == 10
+             and r["possibly_paid"][0]["units_of_the_payments_shown"] == 14
+             and r["counts"]["lost_inbound_payments_shown"] == 2, str(r))
         twins = [["S1", "CLOSED", 100, 85, 2], ["S2", "CLOSED", 100, 85, 2]]
         twin_lines = [[sid, sku, fnsku, shipped, received, "CLOSED", "B0" + sku]
                       for sid in ("S1", "S2") for sku, fnsku, shipped, received in (("A", "XA", 60, 50), ("B", "XB", 40, 35))]
@@ -2374,8 +2467,9 @@ def selftest():
             run.update(extra)
             return evaluate(run, folder)["customer_returns"]
 
-        def refund(order, day, amount=-20, sku="A", currency="USD", country="US", asin=None):
-            return [order, sku, asin or "B-" + sku, currency, country, amount, day, day]
+        def refund(order, day, amount=-20, sku="A", currency="USD", country="US", asin=None,
+                   released=None):
+            return [order, sku, asin or "B-" + sku, currency, country, day, released or day, amount]
 
         def came_back(order, sku="A", asin=None, day="2026-09-10"):
             return [order, sku, asin or "B-" + sku, 1, day]
@@ -2402,8 +2496,8 @@ def selftest():
              and r["counts"]["returned"] == 1 and r["counts"]["reimbursed"] == 1
              and r["counts"]["too_early_to_claim"] == 1 and r["counts"]["past_the_window"] == 2
              and r["counts"]["no_item_amount_refunded"] == 1
-             and r["totals"]["to_check"] == {"orders": 2, "order_lines": 2, "refunded": {"USD": 40.0},
-                                             "urgent": 0}, str(r))
+             and r["totals"]["to_check"] == {"orders": 2, "order_lines": 2, "refunds": 2,
+                                             "refunded": {"USD": 40.0}, "urgent": 0}, str(r))
         # one return or payment settles the line it belongs to, not the whole order
         ab = [refund("O1", "2026-09-01"), refund("O1", "2026-09-01", amount=-500, sku="B")]
         r = returns(ab, [came_back("O1")], [])
@@ -2430,17 +2524,82 @@ def selftest():
                     [came_back("O1")], [])
         case("returns the return of a line past its window is not another line's",
              [i["sku"] for i in r["to_check"]] == ["B"] and not r["to_verify"]
-             and r["counts"]["past_the_window"] == 1, str(r))
+             and r["counts"]["returned"] == 1, str(r))
         r = returns([refund("O1", "2026-09-01", amount=0), refund("O1", "2026-09-01", amount=-500, sku="B")],
                     [came_back("O1")], [])
         case("returns the return of a line with no item amount is not another line's",
              [i["sku"] for i in r["to_check"]] == ["B"] and not r["to_verify"], str(r))
-        r = returns([refund("O1", "2026-09-01"), ["O2", "A", "B-A", "USD", "US", -20, "", ""],
-                     ["O3", "A", "B-A", "USD", "US", -20, "__EMPTY__", "__EMPTY__"]], [], [])
+        r = returns([refund("O1", "2026-09-01"), ["O2", "A", "B-A", "USD", "US", "", "2026-09-03", -20],
+                     ["O3", "A", "B-A", "USD", "US", "__EMPTY__", "2026-09-03", -20]], [], [])
         case("returns a refund row without a posting date is counted, not dropped",
              [i["order_id"] for i in r["to_check"]] == ["O1"]
              and r["counts"]["refund_rows_without_order_amount_or_date"] == 2
              and [n["code"] for n in r["notes"]] == ["REFUND_ROWS_NOT_READABLE"], str(r))
+        # every refund has the window of the day it was posted
+        r = returns([refund("O1", "2026-09-01"), refund("O1", "2026-11-25", amount=-80)], [], [])
+        case("returns a later refund of the same line waits for its own window",
+             [(i["refunded"], i["refund_date"], i["claim_from"], i["file_by"]) for i in r["to_check"]]
+             == [(20.0, "2026-09-01", "2026-10-31", "2026-12-30")]
+             and r["counts"]["too_early_to_claim"] == 1
+             and r["totals"]["to_check"] == {"orders": 1, "order_lines": 1, "refunds": 1,
+                                             "refunded": {"USD": 20.0}, "urgent": 0}, str(r))
+        r = returns([refund("O1", "2026-07-01"), refund("O1", "2026-09-01", amount=-80),
+                     refund("O1", "2026-09-20", amount=-5)], [], [])
+        case("returns each refund of a line is listed with its own dates",
+             [(i["refunded"], i["file_by"]) for i in r["to_check"]]
+             == [(80.0, "2026-12-30"), (5.0, "2027-01-18")]
+             and r["counts"]["past_the_window"] == 1 and r["totals"]["to_check"]["order_lines"] == 1
+             and r["totals"]["to_check"]["refunds"] == 2, str(r))
+        r = returns([refund("O1", "2026-09-01", amount=-50), refund("O1", "2026-09-05", amount=10)], [], [])
+        case("returns money taken back from the customer comes off the refund before it",
+             [(i["refunded"], i["refund_date"]) for i in r["to_check"]] == [(40.0, "2026-09-01")], str(r))
+        r = returns([refund("O1", "2026-09-01", released="2026-09-08")], [], [])
+        case("returns the window runs from the posting day, not the release day",
+             r["to_check"][0]["claim_from"] == "2026-10-31" and r["to_check"][0]["file_by"] == "2026-12-30", str(r))
+        r = returns([refund("O1", "2026-09-01", released="2026-09-02"),
+                     refund("O1", "2026-09-01", released="2026-09-09")], [], [])
+        case("returns two refunds posted on one day and released on two are both counted",
+             r["to_check"][0]["refunded"] == 40.0 and len(r["to_check"]) == 1, str(r))
+        r = returns([refund("O1", "2026-09-01"), refund("O1", "2026-09-01")], [], [])
+        case("returns the same refund row read twice counts once", r["to_check"][0]["refunded"] == 20.0, str(r))
+        two_days = [refund("O1", "2026-09-01"), refund("O1", "2026-09-20", amount=-80)]
+        r = returns(two_days, [came_back("O1")], [])
+        case("returns one returned unit does not settle two refunds of a line: both to verify",
+             not r["to_check"] and [i["refunded"] for i in r["to_verify"]] == [80.0, 20.0]
+             and r["to_verify"][0]["also_on_this_order"]
+             == ["2 refunds of this line; for its SKU the order has 1 returned unit(s)"]
+             and "returned" not in r["counts"], str(r))
+        r = returns(two_days, [["O1", "A", "B-A", 2, "2026-09-10"]], [])
+        case("returns two returned units settle two refunds of a line", not r["to_check"]
+             and not r["to_verify"] and r["counts"] == {"returned": 1}, str(r))
+        r = returns(two_days, [came_back("O1")], [paid_cr("2026-10-10", "P1", "O1")])
+        case("returns a returned unit and a paid unit settle two refunds of a line",
+             not r["to_check"] and not r["to_verify"] and r["counts"] == {"returned": 1}, str(r))
+        r = returns(two_days, [], [paid_cr("2026-10-10", "P1", "O1", amount=0)])
+        case("returns one ruling of 0.00 and two refunds of a line: to verify",
+             [i["refunded"] for i in r["to_verify"]] == [80.0, 20.0]
+             and not r["reimbursed_with_nothing_paid"], str(r))
+        r = returns([refund("O1", "2026-07-01"), refund("O1", "2026-09-01", amount=-80)], [came_back("O1")], [])
+        case("returns a return that may be for a refund past its window: the open one is to verify",
+             [i["refunded"] for i in r["to_verify"]] == [80.0] and r["counts"]["past_the_window"] == 1, str(r))
+        # two refund lines of one ASIN: what SKU A has beyond its own line is not SKU B's
+        twin = [refund("O1", "2026-09-01", asin="B0P"), refund("O1", "2026-09-01", amount=-500, sku="B", asin="B0P")]
+        r = returns(twin, [["O1", "A", "B0P", 2, "2026-09-10"]], [])
+        case("returns a second returned unit of SKU A does not settle SKU B of the same ASIN",
+             [i["sku"] for i in r["to_check"]] == ["B"] and not r["to_verify"]
+             and r["counts"]["returned"] == 1, str(r))
+        r = returns(twin, [], [paid_cr("2026-10-10", "P1", "O1", quantity=2, asin="B0P")])
+        case("returns a second paid unit of SKU A does not settle SKU B of the same ASIN",
+             [i["sku"] for i in r["to_check"]] == ["B"] and not r["to_verify"], str(r))
+        r = returns(twin, [came_back("O1", sku="X", asin="B0P")], [])
+        case("returns one return under a third SKU of the ASIN, two open lines: both to verify",
+             not r["to_check"] and [i["sku"] for i in r["to_verify"]] == ["B", "A"]
+             and r["to_verify"][0]["also_on_this_order"]
+             == ["a return of SKU X, another SKU of the same ASIN"], str(r))
+        r = returns(twin, [["O1", "X", "B0P", 2, "2026-09-10"]], [])
+        case("returns two units under a third SKU of the ASIN settle both lines",
+             not r["to_check"] and not r["to_verify"]
+             and r["counts"]["returned_under_another_sku_of_the_asin"] == 2, str(r))
         # the same product under another SKU: the ASIN ties them
         r = returns([refund("O1", "2026-09-01", sku="Tape_Red", asin="B0TAPE")], [],
                     [paid_cr("2026-10-10", "P1", "O1", sku="Tape Red", asin="B0TAPE")])
@@ -2498,6 +2657,14 @@ def selftest():
                     marketplaces={"same_account": ["DE", "FR"], "not_verified": []})
         case("returns unknown store is cautious", r["to_check"][0]["claim_from"] == "2026-11-19"
              and r["notes"][0]["code"] == "POLICY_NOT_CONFIRMED", str(r))
+        run = {"today": "2026-12-03", "store": "US", "returns_history": {"first_day": "2025-01-01"},
+               "marketplaces": {"same_account": ["US"], "not_verified": []},
+               "files": {"refunds": [_write(folder, "refunds.csv", list(REQUIRED["refunds"]),
+                                            [refund("O1", "2026-09-01")])] * 2,
+                         "returns": [_write(folder, "returns.csv", list(REQUIRED["returns"]), [])],
+                         "reimbursements_customer_returns": [_write(folder, "reimb_cr.csv", REIMB_HEADER, [])]}}
+        case("returns a refund file listed twice counts once",
+             evaluate(run, folder)["customer_returns"]["to_check"][0]["refunded"] == 20.0)
         r = returns([refund("O1", "09/01/2026")], [], [])
         case("returns a refund date that cannot be read blocks",
              r["blockers"][0]["code"] == "DATE_NOT_READABLE", str(r))

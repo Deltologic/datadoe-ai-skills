@@ -89,6 +89,11 @@ A closed shipment where Amazon received fewer units than you shipped.
   paid for that FNSKU. A line that no shipment here is short enough for is shown on none.
   Each entry carries the reimbursement id, the case id, the SKUs and units, the units of
   the whole payment, and the number of other shipments it is shown on.
+- **Every payment that could belong is listed, in full.** Two payments that could each be
+  for the same shortage are both shown, with both case ids, also when one of them already
+  covers it. Only the quantity worked out from them is capped at the shortage:
+  `possibly_paid_units` never exceeds the short units, while `units_of_the_payments_shown`
+  is everything the listed payments hold.
 - **Two numbers per shipment.** Missing units if every payment shown is for this shipment
   (`net_missing_units`, the units to claim), and if none is (`net_missing_units_at_most`).
   The value follows the same two cases. A shipment with nothing left in the first case is
@@ -141,19 +146,31 @@ claim window after the refund.
 - **The refund date is the day Amazon posted the refund** (`transaction_posted_date`). The
   day the refund was released to the payout (`date`) can be days later and is only used
   to select the rows.
-- **One return or payment settles one refund line.** A return or a reimbursement of the
-  order is set against the refund line with the same SKU. What is left is set against a
-  line with the same ASIN: the same product under another SKU. Nothing else is matched: a
-  return of SKU A never hides the refund of SKU B, and a reimbursement of 0.00 for A is a
-  ruling on A only.
+- **Every refund has its own window.** A line refunded on two days is listed once per
+  posting day, each with its own amount and dates: a refund posted last week is not
+  claimable because an older refund of the same line is. Money taken back from the
+  customer comes off the refund posted before it.
+- **One returned or reimbursed unit settles one refund.** The returns and reimbursements
+  of a SKU belong to the refund line of that SKU. A line with a unit for each of its
+  refunds (posting days) is settled. With fewer units than refunds the data does not say
+  which refund the unit was for: the refunds of that line are listed to verify. A return
+  of SKU A never hides the refund of SKU B, and a reimbursement of 0.00 for A is a ruling
+  on A only.
 - **Every refund line of the order takes part**, also one that is outside the window: its
-  return or payment is its own, not another line's. More units of a SKU that has its own
-  refund line change nothing for the other lines.
-- **To verify.** When the order still holds a return or a reimbursement whose SKU and ASIN
-  are those of none of its refund lines, the lines that are still open are listed to
-  verify, each with what is left on the order: it may be for that line. They are not
-  counted.
-- A line with several units counts as returned when one unit came back.
+  return or payment is its own, not another line's. What a SKU with its own refund line
+  has beyond that line (a second returned unit, a second payment) stays with it and
+  settles no other line, also not one of the same ASIN.
+- **Another SKU of the same ASIN.** A return or a reimbursement under a SKU that has no
+  refund line on the order, with the ASIN of an open line, is the same product under
+  another SKU. It settles the open lines of that ASIN when there is a unit for each of
+  them. With fewer units it is not known which line it belongs to: those lines are listed
+  to verify.
+- **To verify.** Also when the order still holds a return or a reimbursement whose SKU and
+  ASIN are those of none of its refund lines: the lines that are still open are listed to
+  verify, each with what is left on the order, because it may be for that line. Lines to
+  verify are not counted.
+- Several units refunded on one day are one refund here, settled by one returned unit: the
+  refund rows carry no reliable quantity.
 - A reimbursement that Amazon took back counts as not paid. A reversal that takes the cash
   back and puts the unit back into inventory leaves nothing owed.
 - A line with a reimbursement of 0.00 is listed apart: Amazon has ruled on it and paid
@@ -331,7 +348,7 @@ Dates come from `plan`. Aliases must be exactly these: the calculator reads them
 | `warehouse_events` | FBA Ledger Details | `event_type = Adjustments`, `reason in` `M,5,E,6,7,H,K,U`, and no filter on the reconciled quantities (reconciled losses are needed to place the payments); columns `date`, `fnsku`, `msku`, `child_asin`, `reference_id`, `quantity`, `fulfillment_center`, `disposition`, `reason`, `country`, `reconciled_quantity`, `unreconciled_quantity` |
 | `found` | FBA Ledger Details | `event_type = Adjustments`, `reason = F`; `groupBy ["date", "fnsku"]`, `dateInterval: "DAY"`; `sum` of `quantity` as `units` |
 | account lookup (for `marketplaces`) | Settlements & P&L Components | the seller of step 1 and the other sellers together, the `account_lookup` dates, no filter; `groupBy ["seller_or_vendor_id", "marketplace_seller_id", "marketplace_country_code"]`; `count` of `amazon_order_id` as `lines` |
-| `refunds` | Settlements & P&L Components | `settlement_type = REFUND`, `order_fulfillment_channel = Amazon`; `groupBy ["amazon_order_id", "sku", "child_asin", "currency", "marketplace_country_code"]`; `sum` of `refunded_amount` as `refunded`, `min` of `transaction_posted_date` as `refund_date`, `max` of `transaction_posted_date` as `last_refund_date` |
+| `refunds` | Settlements & P&L Components | `settlement_type = REFUND`, `order_fulfillment_channel = Amazon`; `groupBy ["amazon_order_id", "sku", "child_asin", "currency", "marketplace_country_code", "transaction_posted_date", "date"]`, `dateInterval: "DAY"`; `sum` of `refunded_amount` as `refunded` |
 | `returns` | Returns (FBA & FBM) | `amazon_fulfillment_channel = FBA`; `groupBy ["amazon_order_id", "sku", "child_asin"]`; `sum` of `quantity` as `units`, `min` of `date` as `first_return` |
 | returns range (for `returns_history`) | Returns (FBA & FBM) | `amazon_fulfillment_channel = FBA`; no `groupBy`; `min` of `date` as `first_day` (the first day inside the range `plan` gives, which is enough); `JSON`, `limit` 1 |
 | `removal_shipments` | FBA Removal Shipments | `removal_order_type = Return`; columns `fba_removal_order_id`, `sku`, `fnsku`, `disposition`, `request_date`, `shipment_date`, `removal_shipment_no`, `shipped_quantity`, `carrier`, `fba_removal_shipment_tracking_number`, `removal_order_type` |
@@ -347,7 +364,8 @@ not overlap.
 The dates of an export on Settlements & P&L Components select by `date`, the day a
 transaction was released to the payout, which is on or after the day it was posted. So the
 `refunds` range runs to today, and the calculator applies the claim window to the posting
-date (`refund_date`).
+date. `refunds` keeps one row per posting day and release day, so that every refund gets
+its own window and two parts of the export never hold the same row.
 
 ## Step-by-step workflow (MCP-native)
 
@@ -475,7 +493,8 @@ Rules for the report:
   them up and see whether they were for this shipment. A payment found to be for another
   shipment puts its units back into this claim: give `net_missing_units_at_most` next to
   the units to claim. With `cases_to_check`, say that Amazon declines a second claim and
-  that the case is to be opened first.
+  that the case is to be opened first. List every payment of the shipment, also when the
+  first one already covers the shortage.
 - Give the line about the payments shown: how many units are marked as possibly paid and
   how many of them can really be paid at most.
 - The shipment lists lead with what the calculator marks urgent, the closest deadline
@@ -515,7 +534,7 @@ has it (`short_lines`, `extra_lines`, `payments_that_may_be_for_this_shipment` w
 SKUs and units) and ask them to confirm:
 
 1. for each payment, whether it was for this shipment (they look the reimbursement id up
-   in Seller Central): yes, no, or cannot tell;
+   in Seller Central): yes, no, or not known;
 2. whether the units received over on other SKUs are the missing goods under another
    label, and which SKU they belong to.
 
@@ -534,21 +553,27 @@ Already reimbursed for this shipment:
 <reimbursement id>, <date>: <n> units of <SKU>
 ...
 Units still missing: <short> - <over> - <already reimbursed> = <net>
+Reimbursements we could not tie to a shipment:
+<reimbursement id>, <date>: <n> units of <SKU>
+...
+Please confirm whether these were paid for this shipment. If they were, they come off the
+<net> units.
 The shipment was delivered on <date the seller confirms>. Tracking / bill of lading: <...>.
 Attached: supplier invoice for these SKUs, proof of delivery.
-Please investigate and reimburse or return the <net> units still missing.
+Please investigate and reimburse or return the units still missing.
 ```
 
 - "Over" is the extra units of other SKUs plus the units received that were not on the
   plan. Leave out a block that is empty, and its term in the sum.
-- "Already reimbursed" lists the payments the seller confirmed for this shipment. A
-  payment they found to be for another shipment is left out, and its units are part of
-  the net again.
-- A payment the seller cannot place: do not write the case yet. One claim per shipment
-  means the units asked for must be right the first time. Ask them to open the
-  reimbursement or its case in Seller Central first; when they still want to file, list
-  that payment under "Already reimbursed" as well, so the case never asks for units that
-  may be paid.
+- "Already reimbursed" lists only the payments the seller confirmed for this shipment,
+  and only they are taken off in the sum. A payment they found to be for another shipment
+  is left out of the case.
+- A payment that is not known to be for this shipment is never written as reimbursed. It
+  is better to wait: one claim per shipment means the case should be right the first
+  time, so ask the seller to open the reimbursement or its case in Seller Central first.
+  When they want to file anyway, the payment goes into the block "Reimbursements we could
+  not tie to a shipment" and the case asks Amazon to say whether it was for this one.
+  Without such payments, leave that block and its sentence out.
 - Do not spread the over units across the short SKUs yourself. When the seller says which
   SKU was received as which, write that in the case in their words.
 - A shipment with `units_received_after_last_read`: its lines are older than its total.
@@ -635,8 +660,9 @@ was for another shipment, the net is 26.
   lines to verify shown apart, and the marketplaces read and not covered named?
 - Removals: are the dates called estimates, and does the list say that reimbursements
   were not checked?
-- Case text: did the seller confirm the payments and the over units first, and does the
-  text ask for the net units?
+- Case text: did the seller confirm the payments and the over units first, does the text
+  ask for the net units, and is every payment that is not confirmed kept apart from the
+  reimbursed ones?
 - Is every amount shown with its currency, and none added across currencies?
 - Does the answer say that the seller files, and what Amazon will ask for?
 
@@ -653,7 +679,11 @@ was for another shipment, the net is 26.
   on several shipments.
 - Subtracting a payment from a fulfillment-center loss when Amazon's reconciled quantity
   of that loss already counts it.
-- Letting one return or one payment settle every refund line of an order.
+- Letting one return or one payment settle every refund line of an order, or a second
+  unit of one SKU settle another SKU of the same ASIN.
+- Giving every refund of an order line the window of the first one.
+- Leaving a payment out because another one already covers the shortage.
+- Writing a payment the seller did not confirm as "already reimbursed" in a case.
 - Dating a refund by the day it was released to the payout instead of the day it was
   posted.
 - Giving the removal dates as Amazon's window. They are bounds worked out from the
