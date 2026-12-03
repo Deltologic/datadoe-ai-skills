@@ -5,9 +5,10 @@ description: >-
   checks on your own data: shipments to Amazon that were checked in short (you sent 100,
   they received 90), units lost or damaged in the fulfillment center and never reconciled,
   FBA refunds where nothing came back and nothing was paid, and removal parcels you should
-  have received by now. Each candidate is set against the reimbursements Amazon already
-  paid, valued at what Amazon pays per unit, and given the last day to file. It drafts the
-  case text; you file the case in Seller Central. Live from DataDoe, read-only. Use for
+  have received by now. Shipments, fulfillment-center losses and refunds are set against
+  the reimbursements Amazon already paid (removal parcels cannot be, and the report says
+  so), valued, and given the last day to file. It drafts the case text; you file the case
+  in Seller Central. Live from DataDoe, read-only. Use for
   "reimbursements", "FBA reimbursement", "lost inventory", "missing units", "inbound
   shortage", "shipment discrepancy", "Amazon owes me", "lost in warehouse", "open a case",
   "reimbursement claim", or "refund not returned".
@@ -77,19 +78,28 @@ A closed shipment where Amazon received fewer units than you shipped.
   shipment is listed apart and not counted.
 - **Mix-ups are netted.** Short on one SKU and extra on another in the same shipment is
   often one product received as the other. The extra units, and units the ledger shows as
-  received beyond the shipment's planned SKUs, come off the shortage. A shipment whose
-  short lines are explained by its extra lines is a mix-up to reconcile, not a claim. A
-  shipment that received as many units as it shipped is not read at all.
-- **Paid units come off, and stay visible.** A `Lost_Inbound` reimbursement whose lines fit
-  one shipment (it covers at least half of the payment) is counted as paid for that
-  shipment. Any other `Lost_Inbound` payment for the same FNSKU, approved after the
-  shipment arrived, is set against the oldest open shortage of that FNSKU and shown as
-  possibly paid: a reimbursement does not name its shipment, so the payment may belong to
-  another one. A shipment whose shortage is covered this way is listed as covered, with the
-  payments, never dropped.
+  received beyond the shipment's planned SKUs, come off the shortage. A shipment that
+  received as many units as it shipped is not read at all, also when it is short on one
+  SKU and over on another: that is a mix-up to reconcile in Seller Central, not a claim.
+- **No payment is counted as paid.** A reimbursement does not name its shipment, and
+  nothing else in DataDoe ties one to a shipment: the shipment it paid may be one this
+  check does not judge (not closed, not dated, past its window). So a `Lost_Inbound`
+  payment is never assigned. It is shown as possibly paid on every shipment it could be
+  for: line by line, a shipment that had arrived by then and is short at least the units
+  paid for that FNSKU. A line that no shipment here is short enough for is shown on none.
+  Each entry carries the reimbursement id, the case id, the SKUs and units, the units of
+  the whole payment, and the number of other shipments it is shown on.
+- **Two numbers per shipment.** Missing units if every payment shown is for this shipment
+  (`net_missing_units`, the units to claim), and if none is (`net_missing_units_at_most`).
+  The value follows the same two cases. A shipment with nothing left in the first case is
+  listed apart as possibly paid, to verify: the seller looks the reimbursement up in
+  Seller Central to see which shipment it paid.
+- **The same payment can be shown on several shipments**, so the units marked as possibly
+  paid can add up to more than was paid. The totals say how many of the marked units can really be
+  paid at most.
 - **One claim per shipment.** Amazon's policy page says a second claim for the same
-  shipment is declined. A shipment where a case already paid a fifth or more of the
-  shortage is listed as claimed before, not as new.
+  shipment is declined. A shipment with a case id among its payments (`cases_to_check`)
+  may have been claimed already: the seller opens that case before filing.
 
 ### 2. Fulfillment center
 
@@ -101,27 +111,52 @@ Units Amazon lost (ledger adjustment codes `M`, `5`) or damaged (`E`, `6`, `7`, 
   ledger: an older row keeps the state it had then.
 - The skill waits 30 days after the loss before listing a row to check (its own rule, not
   Amazon's). The window closes 60 days after the loss.
+- **What Amazon already reconciled is taken out first.** Each ledger row says how many
+  units of the loss are still open; the rest is reconciled. Those units used up a
+  reimbursement or a found unit. So the reimbursements and found units of the FNSKU, dated
+  on or after the loss, are first set against the reconciled units, loss by loss, and no
+  payment is counted twice: a loss of 2 units with 1 reconciled and one payment of 1 unit
+  still has 1 unit to check. This is why losses that are fully reconciled are read too.
+- **Then the oldest open loss first.** What is left of the payments and found units is set
+  against the open units, oldest loss first, also a loss whose own window has closed: its
+  payment is not a newer loss's.
+- **Only losses Amazon pays for use a payment:** lost units, and units damaged by the
+  fulfillment center (`E`). A loss with another damage code is weak anyway.
 - **Strong:** sellable stock that was lost, stock Amazon had damaged and then lost, or
   sellable stock damaged by the fulfillment center (`E`).
 - **Weak:** the unit was already unsellable (customer damaged, defective, expired, carrier
-  or distributor damaged). Also weak, unit by unit: a unit that a later reimbursement for
-  the same FNSKU may cover, or that was found later. One unit paid covers one unit lost,
-  the oldest first. Weak rows are shown and not counted.
+  or distributor damaged). Also weak, unit by unit: a unit that a payment or a found unit
+  left over this way may cover. The data cannot say which loss that payment was for, so
+  the unit is shown with the payment and not counted. Weak rows are shown and not counted.
 
 ### 3. Customer returns
 
-An FBA order that was refunded, where no return reached a fulfillment center and Amazon
-paid no `CustomerReturn` reimbursement for that SKU, inside the claim window after the
-refund.
+An FBA order line (one SKU of an order) that was refunded, where no return reached a
+fulfillment center and Amazon paid no `CustomerReturn` reimbursement for it, inside the
+claim window after the refund.
 
-- These are orders **to check**, not claims. Amazon also refunds without asking for the
-  item back, and its policy says those refunds are not reimbursed. Only Seller Central
+- These are order lines **to check**, not claims. Amazon also refunds without asking for
+  the item back, and its policy says those refunds are not reimbursed. Only Seller Central
   shows which is which.
-- An order whose return is booked under another SKU counts as returned. An order with
-  several units counts as returned when any unit of the SKU came back.
+- **The refund date is the day Amazon posted the refund** (`transaction_posted_date`). The
+  day the refund was released to the payout (`date`) can be days later and is only used
+  to select the rows.
+- **One return or payment settles one refund line.** A return or a reimbursement of the
+  order is set against the refund line with the same SKU. What is left is set against a
+  line with the same ASIN: the same product under another SKU. Nothing else is matched: a
+  return of SKU A never hides the refund of SKU B, and a reimbursement of 0.00 for A is a
+  ruling on A only.
+- **Every refund line of the order takes part**, also one that is outside the window: its
+  return or payment is its own, not another line's. More units of a SKU that has its own
+  refund line change nothing for the other lines.
+- **To verify.** When the order still holds a return or a reimbursement whose SKU and ASIN
+  are those of none of its refund lines, the lines that are still open are listed to
+  verify, each with what is left on the order: it may be for that line. They are not
+  counted.
+- A line with several units counts as returned when one unit came back.
 - A reimbursement that Amazon took back counts as not paid. A reversal that takes the cash
   back and puts the unit back into inventory leaves nothing owed.
-- An order with a reimbursement of 0.00 is listed apart: Amazon has ruled on it and paid
+- A line with a reimbursement of 0.00 is listed apart: Amazon has ruled on it and paid
   nothing. It is not counted; the seller can dispute it.
 - The Returns table must reach back to 35 days before the refund. A refund older than
   that is not judged.
@@ -129,10 +164,25 @@ refund.
 ### 4. Removals
 
 Removal parcels sent back to you (type `Return`) that left Amazon long enough ago to be
-claimed if they never arrived, and are still inside the window.
+claimed if they never arrived, and may still be inside the window.
 
 - DataDoe cannot see whether a parcel arrived. This is a list **to confirm**: check each
   tracking number against what you received.
+- **The dates are bounds, not the window.** Amazon opens the window 15 days after the last
+  confirmed movement of the parcel and closes it a number of days after the removal
+  shipment was created. Neither date is in DataDoe. The parcel's shipping day gives the
+  bounds: the last movement is on or after it, so a claim is not possible before 15 days
+  after it; the shipment was created on or before it, so the window closes at the latest
+  75 days (74 in the UK and Germany) after it. The shipment was not created before the
+  removal order was requested, so the request day plus the same number of days is the
+  earliest day the window can close: file by that day to be safe. A parcel whose earliest
+  closing day has passed is marked as possibly closed. When that day falls before the
+  first day a claim is possible, the shipment was created long after the request and the
+  request day says nothing: only the latest day is given. Every date of this list is
+  called an estimate in the answer.
+- **Reimbursements are not checked.** The reimbursement report does not tie a payment to a
+  removal parcel, so a parcel on the list may already be paid. Say so next to the list:
+  the seller checks the Reimbursements report in Seller Central before filing.
 - Damaged units and grading disputes need photos and are not found here.
 
 ### Claim windows
@@ -151,7 +201,8 @@ day 60 in its table; the UK and German pages say 74 days in the text and 75 in t
 For any other store the calculator uses the most cautious value of each column, says that
 the windows are not confirmed, and leaves out rows that only a longer window would still
 accept. To confirm, read that store's pages (Notes) and pass the numbers in `policy`
-(Configuration). When the user tells you a window has changed, pass theirs.
+(Configuration). When the user tells you a window has changed, pass theirs. For removals
+the two dates Amazon counts from are not in the data: the check gives bounds ("Removals").
 
 ### What a unit is worth
 
@@ -186,7 +237,10 @@ Say these when they apply, not as a list in every answer.
 - **Refunds are per marketplace.** Read them for every marketplace of the account that is
   connected to DataDoe (up to 5 ids in one export); each refund gets the window of its own
   marketplace. Two sellers are the same Amazon account when their settlement rows carry the
-  same `marketplace_seller_id` and their marketplaces are in the same region (step 8).
+  same `marketplace_seller_id` and their marketplaces are in the same region (step 8). The
+  lookup reads every settlement row of 12 months, so it does not depend on a store having
+  refunds. A seller that cannot be tied to the account is not read: its marketplace goes
+  into `not_verified` and the report names it as not covered.
 - **A marketplace that is not connected is not covered.** The summary ends with the
   reimbursement currencies and fulfillment-center countries seen in the files. A currency
   or country of a marketplace that is not among the sellers you read means the account
@@ -228,6 +282,7 @@ Say these when they apply, not as a list in every answer.
     "store": "US",
     "ledger": { "first_day": "2026-03-01", "last_day": "2026-12-02" },
     "returns_history": { "first_day": "2025-11-10" },
+    "marketplaces": { "same_account": ["US", "CA"], "not_verified": [] },
     "files": {
       "receipts": [{ "file": "receipts.csv", "rows": 212 }],
       "planned_shipments": [{ "file": "planned_shipments.csv", "rows": 171 }],
@@ -247,14 +302,18 @@ Say these when they apply, not as a list in every answer.
 
   `today` must be the current date: every deadline is counted from it, and the calculator
   refuses another day (`--replay` looks at an old run). `store` is a two-letter marketplace
-  code (`US`, `CA`, `UK`, `DE`, ...). Optional: `"policy": { "FR": { "inbound_months": 6,
+  code (`US`, `CA`, `UK`, `DE`, ...). `marketplaces` is needed for the customer-return
+  check (step 8): `same_account` holds `store` and the other marketplaces whose refunds
+  were read, all of one region; `not_verified` holds the marketplaces of the sellers that
+  could not be tied to the account. Optional: `"policy": { "FR": { "inbound_months": 6,
   "warehouse_days": 60, "returns_open_days": 45, "returns_close_days": 105,
   "removal_open_days": 15, "removal_close_days": 74 } }` for a store you read yourself, and
   `"warehouse_wait_days"`.
 - **Nothing is assumed from a missing file.** List a file group only when its export ran,
   with the row count the export returned. A check with a group missing is reported as not
   run. A file that is cut off, holds another number of rows than its export, misses a
-  column or holds a date that cannot be read blocks its check.
+  column, holds a record that ends before its last column, or holds a date that cannot be
+  read blocks its check: download that file again.
 
 ### The exports
 
@@ -267,14 +326,15 @@ Dates come from `plan`. Aliases must be exactly these: the calculator reads them
 | `planned_shipments` | FBA Inbound Shipments (no dates) | `plan_created_at >=` the date `plan` gives; `groupBy ["shipment_confirmation_id"]`; `min` of `plan_created_at` as `plan_created` |
 | `shipments` | FBA Inbound Shipments (no dates) | `shipment_confirmation_id in` one id list, and no other filter; `groupBy ["shipment_confirmation_id", "fba_inbound_shipment_status"]`; `sum` of `quantity_shipped` as `units_shipped`, `sum` of `quantity_received` as `units_received`, `countDistinct` of `seller_sku` as `skus`, `min` of `plan_created_at` as `plan_created`, `min` of `legacy_last_seen_at` as `last_seen` |
 | `shipment_lines` | FBA Inbound Shipments (no dates) | `shipment_confirmation_id in` one id list; columns `shipment_confirmation_id`, `seller_sku`, `fnsku`, `child_asin`, `quantity_shipped`, `quantity_received`, `fba_inbound_shipment_status` |
-| `reimbursements_losses` | FBA Reimbursements, 12 months | `reason in` `Lost_Inbound,Lost_Warehouse,Damaged_Warehouse,Reimbursement_Reversal,Payment_Retraction`; columns `date`, `reimbursement_id`, `case_id`, `amazon_order_id`, `reason`, `sku`, `fnsku`, `quantity_reimbursed_cash`, `quantity_reimbursed_inventory`, `quantity_reimbursed_total`, `amount_per_unit`, `amount_total`, `currency_unit`, `original_reimbursement_id` |
+| `reimbursements_losses` | FBA Reimbursements, 12 months | `reason in` `Lost_Inbound,Lost_Warehouse,Damaged_Warehouse,Reimbursement_Reversal,Payment_Retraction`; columns `date`, `reimbursement_id`, `case_id`, `amazon_order_id`, `reason`, `sku`, `fnsku`, `child_asin`, `quantity_reimbursed_cash`, `quantity_reimbursed_inventory`, `quantity_reimbursed_total`, `amount_per_unit`, `amount_total`, `currency_unit`, `original_reimbursement_id` |
 | `reimbursements_customer_returns` | FBA Reimbursements | `reason in` `CustomerReturn,Reimbursement_Reversal,Payment_Retraction`; the same columns |
-| `warehouse_events` | FBA Ledger Details | `event_type = Adjustments`, `reason in` `M,5,E,6,7,H,K,U`, `unreconciled_quantity > 0`; columns `date`, `fnsku`, `msku`, `child_asin`, `reference_id`, `quantity`, `fulfillment_center`, `disposition`, `reason`, `country`, `unreconciled_quantity` |
+| `warehouse_events` | FBA Ledger Details | `event_type = Adjustments`, `reason in` `M,5,E,6,7,H,K,U`, and no filter on the reconciled quantities (reconciled losses are needed to place the payments); columns `date`, `fnsku`, `msku`, `child_asin`, `reference_id`, `quantity`, `fulfillment_center`, `disposition`, `reason`, `country`, `reconciled_quantity`, `unreconciled_quantity` |
 | `found` | FBA Ledger Details | `event_type = Adjustments`, `reason = F`; `groupBy ["date", "fnsku"]`, `dateInterval: "DAY"`; `sum` of `quantity` as `units` |
-| `refunds` | Settlements & P&L Components | `settlement_type = REFUND`, `order_fulfillment_channel = Amazon`; `groupBy ["amazon_order_id", "sku", "currency", "marketplace_country_code"]`; `sum` of `refunded_amount` as `refunded`, `min` of `date` as `refund_date`, `max` of `date` as `last_refund_date` |
-| `returns` | Returns (FBA & FBM) | `amazon_fulfillment_channel = FBA`; `groupBy ["amazon_order_id", "sku"]`; `sum` of `quantity` as `units`, `min` of `date` as `first_return` |
+| account lookup (for `marketplaces`) | Settlements & P&L Components | the seller of step 1 and the other sellers together, the `account_lookup` dates, no filter; `groupBy ["seller_or_vendor_id", "marketplace_seller_id", "marketplace_country_code"]`; `count` of `amazon_order_id` as `lines` |
+| `refunds` | Settlements & P&L Components | `settlement_type = REFUND`, `order_fulfillment_channel = Amazon`; `groupBy ["amazon_order_id", "sku", "child_asin", "currency", "marketplace_country_code"]`; `sum` of `refunded_amount` as `refunded`, `min` of `transaction_posted_date` as `refund_date`, `max` of `transaction_posted_date` as `last_refund_date` |
+| `returns` | Returns (FBA & FBM) | `amazon_fulfillment_channel = FBA`; `groupBy ["amazon_order_id", "sku", "child_asin"]`; `sum` of `quantity` as `units`, `min` of `date` as `first_return` |
 | returns range (for `returns_history`) | Returns (FBA & FBM) | `amazon_fulfillment_channel = FBA`; no `groupBy`; `min` of `date` as `first_day` (the first day inside the range `plan` gives, which is enough); `JSON`, `limit` 1 |
-| `removal_shipments` | FBA Removal Shipments | `removal_order_type = Return`; columns `fba_removal_order_id`, `sku`, `fnsku`, `disposition`, `shipment_date`, `removal_shipment_no`, `shipped_quantity`, `carrier`, `fba_removal_shipment_tracking_number`, `removal_order_type` |
+| `removal_shipments` | FBA Removal Shipments | `removal_order_type = Return`; columns `fba_removal_order_id`, `sku`, `fnsku`, `disposition`, `request_date`, `shipment_date`, `removal_shipment_no`, `shipped_quantity`, `carrier`, `fba_removal_shipment_tracking_number`, `removal_order_type` |
 | `costs` | Cost of Goods Sold (COGS) (no dates) | `sku in` one list; columns `sku`, `from`, `cost_item_value`, `cost_currency` |
 
 `planned_shipments` only finds the shipments of the period, including the ones Amazon
@@ -283,6 +343,11 @@ that was received without being on the plan), so the totals in `shipments` are a
 by shipment id, without that filter. `legacy_last_seen_at` is the time of the read that
 carries the shipped and received units. When you split an export by dates, the parts must
 not overlap.
+
+The dates of an export on Settlements & P&L Components select by `date`, the day a
+transaction was released to the payout, which is on or after the day it was posted. So the
+`refunds` range runs to today, and the calculator applies the claim window to the posting
+date (`refund_date`).
 
 ## Step-by-step workflow (MCP-native)
 
@@ -313,16 +378,24 @@ not overlap.
    check, each with its dates from `plan`.
 7. **Fulfillment center.** `warehouse_events` and `found`.
 8. **Customer returns.**
-   1. When the organization has other seller accounts (not Vendor, not Ads-only), find the
-      ones that are the same Amazon account: one export on Settlements & P&L Components
-      with the seller of step 1 and the others together (up to 5 ids per export), the
-      `refunds` dates and the `refunds` filters, `groupBy ["seller_or_vendor_id",
-      "marketplace_seller_id"]`, `count` of `amazon_order_id` as `lines`. The sellers that
-      share the `marketplace_seller_id` of the seller of step 1, in the same region, are
-      its marketplaces. A seller with no row has no refund to check in these dates.
-   2. `refunds` with exactly those seller ids.
-   3. `returns` with the seller of step 1 alone: returns come for the whole account.
-   4. The returns range export, and put its `first_day` in `returns_history`.
+   1. **The marketplaces of the account.** With one seller account in the organization
+      (Vendor and Ads-only accounts left out), `same_account` is `store` alone. With more,
+      run the account lookup export with the seller of step 1 and the others together (up
+      to 5 ids per export, the seller of step 1 in each). It has no refund filter: any
+      settlement row of the 12 months names the Amazon seller id of its seller, also for a
+      store with no refund in the window. Then, for each other seller:
+      - both sellers have a row with a `marketplace_seller_id`, the ids are equal and the
+        marketplaces are in one region (North America: US, CA, MX, BR; Europe: UK, DE, FR,
+        IT, ES, NL, SE, PL, BE, IE, TR, AE, SA, EG, IN, ZA; Far East: JP, AU, SG): the same
+        Amazon account. Its marketplace goes into `same_account`.
+      - the ids differ, or the region does: another account. Leave it out.
+      - it cannot be compared (no row or an empty id, on its side or on the side of the
+        seller of step 1): its marketplace goes into `not_verified`. Do not read its
+        refunds, and say in the report that this marketplace is not covered.
+   2. Write `marketplaces` into the run file.
+   3. `refunds` with exactly the seller ids of `same_account`.
+   4. `returns` with the seller of step 1 alone: returns come for the whole account.
+   5. The returns range export, and put its `first_day` in `returns_history`.
 9. **Removals.** `removal_shipments`.
 10. **Calculate.** `evaluate run.json --out result.json`. Read every `blocked` check: do
     what its message says (read a file again in parts, add the missing lines) and run
@@ -354,25 +427,30 @@ CLOSING SOON
 - <what> | <units> | <value> | file by <date> (<n> days)
 
 1. SHIPMENTS TO AMAZON - <n> to claim, <units> units, about <value> (<units> units have no value)
-Shipment      Received            Missing  Est. value   File by
-<id>          <first> to <last>   <net>    <value>      <date> (<counted from>)
+   Up to <units> units if the payments shown are for other shipments. <n> with a case to check first.
+Shipment      Received            Missing          Est. value   File by
+<id>          <first> to <last>   <net> (up to n)  <value>      <date> (<counted from>)
 ...
+Possibly paid already, verify first: <n> shipments, up to <units> units, up to <value> (<reimbursement ids>).
 Nothing received, was it sent?: <n> shipments, <units> units.
 Still receiving, look again after <date>: <n> shipments, <units> units.
-Claimed before: <n> shipments. Covered by payments: <n>. Mix-ups to reconcile: <n>.
+Payments shown: <n>. Marked as possibly paid: <units> units, at most <units> of them really paid.
 Not judged: <n> not dated, <n> read before their last receipt, <n> closed without
-quantities, <n> not closed as of their last read (<n> of them quiet for 60 days: status
-probably out of date), <n> missing from the shipment table.
+quantities, <n> with a SKU row without quantities, <n> not closed as of their last read
+(<n> of them quiet for 60 days: status probably out of date), <n> missing from the
+shipment table.
 
 2. FULFILLMENT CENTER - to check now: <units> | inside the 30-day wait: <units> | weak: <units>
 <date> <lost/damaged> <SKU> x<units> at <FC> | <value> | file by <date>
 
 3. CUSTOMER RETURNS - <n> orders to check, refunded <value>
 <order id> <SKU> | refunded <amount> on <date> | file by <date>
-Amazon recorded a reimbursement of 0.00 for <n> more orders (<value> refunded).
+To verify, a return or payment on the order may be for the line: <n> lines (<value> refunded).
+Amazon recorded a reimbursement of 0.00 for <n> more lines (<value> refunded).
+Not covered: <marketplaces that could not be tied to the account>.
 
-4. REMOVALS - <n> parcels to confirm
-<order id> <tracking> (<carrier>) shipped <date> | <units> units | file by <date>
+4. REMOVALS - <n> parcels to confirm. Dates are estimates. Not checked against reimbursements.
+<order id> <tracking> (<carrier>) shipped <date> | <units> units | claim not before <date> | file by <safe date>, <latest date> at the latest
 
 NOT RUN / BLOCKED: <check: reason>
 
@@ -392,22 +470,39 @@ Rules for the report:
   show it as eligible for investigation; have the supplier invoice (proof of ownership)
   and the tracking ids or the stamped proof of delivery ready; one claim per shipment, so
   include every short SKU in it.
-- A shipment with `possibly_paid_units` or cases: name the reimbursements (id, date,
-  units) so the seller can see whether they were for this shipment.
+- A shipment with `possibly_paid_units`: name the reimbursements (id, case id, date,
+  units, and on how many other shipments the same payment is shown) so the seller can look
+  them up and see whether they were for this shipment. A payment found to be for another
+  shipment puts its units back into this claim: give `net_missing_units_at_most` next to
+  the units to claim. With `cases_to_check`, say that Amazon declines a second claim and
+  that the case is to be opened first.
+- Give the line about the payments shown: how many units are marked as possibly paid and
+  how many of them can really be paid at most.
+- The shipment lists lead with what the calculator marks urgent, the closest deadline
+  first, then the most missing units. Values in different currencies are never compared
+  or added.
+- Removals: give `claim_not_before`, `file_by_at_the_earliest` as the day to file by, and
+  `file_by_at_the_latest`, and call all three estimates. When `file_by_at_the_earliest` is
+  empty only the latest day is known: say so. Mark a parcel with `may_already_be_closed`. Say next to the
+  list that reimbursements were not checked for it.
+- Customer returns: name the marketplaces read, and every marketplace in
+  `marketplaces_not_verified` as not covered.
 - For fulfillment-center rows and customer-return orders: check the Eligible for claim tab
   of the Inventory Defect and Reimbursement portal first. A row that is not there has no
   claim open in Seller Central.
 - Show the top rows per list (10 to 15) and the totals; offer the rest as a file. The
-  summary prints the first rows only (three for the lists that are not counted). The rest
-  is in the result file, under `inbound` (`to_claim`, `nothing_received`,
-  `still_receiving`, `claimed_before`, `covered_by_payments`, `mix_ups`, `not_judged`),
-  `warehouse` (`check_now`, `wait`, `weak`), `customer_returns` (`to_check`,
-  `reimbursed_with_nothing_paid`) and `removals` (`to_confirm`).
+  summary prints the first rows of `to_claim`, `check_now`, `to_check` and `to_confirm`,
+  three rows of the other shipment lists, and no rows of the remaining lists. Everything
+  is in the result file, under `inbound` (`to_claim`, `possibly_paid`,
+  `nothing_received`, `still_receiving`, `not_judged`), `warehouse` (`check_now`, `wait`,
+  `weak`), `customer_returns` (`to_check`, `to_verify`, `reimbursed_with_nothing_paid`)
+  and `removals` (`to_confirm`).
 - "Look again after" for the shipments still receiving is the latest
   `receiving_quiet_from` among them.
 - CLOSING SOON holds every row the calculator marks `urgent`: a shipment with 45 days or
-  less counted from the first receive date, or 30 from the plan date; anything else with
-  15 days or less.
+  less counted from the first receive date, or 30 from the plan date; a removal parcel
+  with 30 days or less to the earliest day its window can close, or to the latest day
+  when the earliest is not known; anything else with 15 days or less.
 - A shipment where nothing was received at all: ask whether it left the seller's
   warehouse. If not, it is no claim.
 - A shipment with units that arrived after its last read: its SKU lines add up to more
@@ -415,17 +510,50 @@ Rules for the report:
 - Say how much of the account the shipment check could judge, from the notes and
   `not_judged` of the result. A check that judged little is not a clean bill.
 
-Case text for a shipment, on request:
+Case text for a shipment, on request. First show the seller the shipment as the result
+has it (`short_lines`, `extra_lines`, `payments_that_may_be_for_this_shipment` with their
+SKUs and units) and ask them to confirm:
+
+1. for each payment, whether it was for this shipment (they look the reimbursement id up
+   in Seller Central): yes, no, or cannot tell;
+2. whether the units received over on other SKUs are the missing goods under another
+   label, and which SKU they belong to.
+
+Draft only after the answer. The case asks for the net units, never for the sum of the
+short lines:
 
 ```
 Shipment <id>: <units shipped> units shipped, <units received> received.
-Missing units by SKU:
-<SKU> / <FNSKU>: shipped <n>, received <n>, missing <n>
+Received short, by SKU:
+<SKU> / <FNSKU>: shipped <n>, received <n>, short <n>
 ...
+Received over, by SKU:
+<SKU> / <FNSKU>: shipped <n>, received <n>, over <n>
+...
+Already reimbursed for this shipment:
+<reimbursement id>, <date>: <n> units of <SKU>
+...
+Units still missing: <short> - <over> - <already reimbursed> = <net>
 The shipment was delivered on <date the seller confirms>. Tracking / bill of lading: <...>.
 Attached: supplier invoice for these SKUs, proof of delivery.
-Please investigate the missing units and reimburse or return them.
+Please investigate and reimburse or return the <net> units still missing.
 ```
+
+- "Over" is the extra units of other SKUs plus the units received that were not on the
+  plan. Leave out a block that is empty, and its term in the sum.
+- "Already reimbursed" lists the payments the seller confirmed for this shipment. A
+  payment they found to be for another shipment is left out, and its units are part of
+  the net again.
+- A payment the seller cannot place: do not write the case yet. One claim per shipment
+  means the units asked for must be right the first time. Ask them to open the
+  reimbursement or its case in Seller Central first; when they still want to file, list
+  that payment under "Already reimbursed" as well, so the case never asks for units that
+  may be paid.
+- Do not spread the over units across the short SKUs yourself. When the seller says which
+  SKU was received as which, write that in the case in their words.
+- A shipment with `units_received_after_last_read`: its lines are older than its total.
+  Take the current lines from Seller Central before writing the case.
+- When the net is 0 after the seller's answer, there is no case to write: say so.
 
 ### What the counts mean
 
@@ -436,7 +564,7 @@ The result carries `counts` per check. The ones that need words:
 | `closed`, `status_<status>` | shipments in the files, by their status as of the last read |
 | `closed_in_window` | closed shipments the check could date and judge |
 | `closed_in_window_not_short` | of those, shipments where everything arrived |
-| `short_but_covered_by_payments` | short, and reimbursements or late units cover the shortage: listed as covered |
+| `lost_inbound_payments`, `lost_inbound_payments_shown`, `lost_inbound_payments_not_shown` | `Lost_Inbound` payments in the files; shown on at least one shipment; shown on none (they paid for shipments not judged here) |
 | `not_closed` | not closed as of the last read (deleted and cancelled left out): not judged |
 | `short_but_not_closed`, `not_closed_without_quantities` | of those: short so far, or no shipped and received units yet |
 | `not_closed_but_quiet_for_60_days` | of those: last receipt in the ledger more than 60 days ago, so the status is probably out of date |
@@ -447,7 +575,13 @@ The result carries `counts` per check. The ones that need words:
 | `closed_past_the_window` | the claim window has closed |
 | `ledger_shipments_not_in_the_shipment_table` | the ledger shows receipts for a shipment the shipment table does not hold: not judged |
 | `too_early_to_claim`, `past_the_window` | outside the claim window on that side |
-| `returned_under_another_sku`, `reimbursed_with_nothing_paid` | see "Customer returns" |
+| `returned`, `reimbursed` | refund lines settled by a return or a payment of the same SKU or ASIN |
+| `returned_under_another_sku_of_the_asin` | refund lines whose return is booked under another SKU of the same ASIN |
+| `to_verify`, `reimbursed_with_nothing_paid` | see "Customer returns" |
+| `refund_rows_without_order_amount_or_date` | refund rows that cannot be read: not judged, and named in a note |
+| `reconciled` | fulfillment-center losses Amazon has fully reconciled: read only to place the payments |
+| `reconciled_quantity_differs`, `without_reconciliation_quantities` | loss rows whose reconciled and open units do not add up to the units lost (the units that are not open count as reconciled), or that carry neither (not judged) |
+| `request_day_says_nothing` | removal parcels whose request day is too far back to bound the window: only the latest day is given |
 | `not_a_loss` | a ledger row with a loss code and a quantity that is not negative |
 
 ## Scheduled runs
@@ -469,18 +603,21 @@ receipt in the ledger 14 September, last 19 September, closed.
 
 The ledger shows 374 units received on this shipment, the same as the table, so the
 ledger date is used. A `Lost_Inbound` reimbursement of 4 units of CABLE-10 was approved on
-20 October under a case: it fits this shipment, so 4 units are paid. That is less than a
-fifth of the shortage, so the shipment is still a claim.
+20 October under a case. Nothing says which shipment it paid, and this shipment is short
+enough for it: the 4 units are shown as possibly paid, with the reimbursement id and the
+case id, and left out of the units to claim.
 
-- Open: 30 - 4 = 26 units of CABLE-10.
-- Extra units of other SKUs: 4. Net missing: 26 - 4 = 22.
+- Open if that payment is for this shipment: 30 - 4 = 26 units of CABLE-10.
+- Extra units of other SKUs: 4. Net missing: 26 - 4 = 22, and at most 30 - 4 = 26.
 - Amazon last paid 3.10 USD per unit of CABLE-10: 22 x 3.10 = 68.20 USD.
 - File by 14 June 2027 at the latest (9 months after 14 September 2026, the first receive
   date). Had it been delivered on the plan date, the deadline would be 2 June 2027.
 
 Reported as: `FBA18AB12CD | 14 Sep to 19 Sep | missing 22 | 68.20 USD | file by 14 Jun
 2027 at the latest, 2 Jun at the earliest`, with the note that 4 extra units of CABLE-20
-arrived and may be the same goods, and that 4 units were already paid on 20 October.
+arrived and may be the same goods, and that 4 units may already have been paid on 20
+October (reimbursement id and case id): the seller opens that case first. If the payment
+was for another shipment, the net is 26.
 
 ## Quality self-check
 
@@ -488,12 +625,18 @@ arrived and may be the same goods, and that 4 units were already paid on 20 Octo
   reason?
 - Does every file in the run file carry the `rowCount` of its export, and is none at the
   limit?
-- Shipments: closed only, mix-ups netted, paid units taken off and named, deadline stated
-  with what it is counted from?
-- Are the lists that are not counted (nothing received, still receiving, covered, not
-  judged) in the answer, not only the headline?
+- Shipments: closed only, mix-ups netted, every payment named with its id and none
+  counted as paid, both numbers given where they differ, deadline stated with what it is
+  counted from?
+- Are the lists that are not counted (possibly paid, nothing received, still receiving,
+  not judged) in the answer, not only the headline?
 - Are fulfillment-center rows younger than 30 days kept out of "to check now"?
-- Are customer-return orders called "to check", with the returnless-refund caveat?
+- Are customer-return orders called "to check", with the returnless-refund caveat, the
+  lines to verify shown apart, and the marketplaces read and not covered named?
+- Removals: are the dates called estimates, and does the list say that reimbursements
+  were not checked?
+- Case text: did the seller confirm the payments and the over units first, and does the
+  text ask for the net units?
 - Is every amount shown with its currency, and none added across currencies?
 - Does the answer say that the seller files, and what Amazon will ask for?
 
@@ -501,8 +644,22 @@ arrived and may be the same goods, and that 4 units were already paid on 20 Octo
 
 - Subtracting the reimbursements of a period from the losses of the same period. A
   reimbursement is dated by its approval, not by the loss. Match unit by unit.
-- Reading "shipped minus received" per SKU as the claim. Extra units of another SKU in the
-  same shipment usually are the missing ones.
+- Reading "shipped minus received" per SKU as the claim, in the list or in the case text.
+  Extra units of another SKU in the same shipment usually are the missing ones.
+- Assigning a reimbursement to a shipment: the oldest or the newest one short on its
+  FNSKU, or the only one it fits. It does not name its shipment, and the shipment it paid
+  may not be among the ones judged: show it on every shipment it could be for.
+- Adding up the units marked as possibly paid as if they were paid. One payment is shown
+  on several shipments.
+- Subtracting a payment from a fulfillment-center loss when Amazon's reconciled quantity
+  of that loss already counts it.
+- Letting one return or one payment settle every refund line of an order.
+- Dating a refund by the day it was released to the payout instead of the day it was
+  posted.
+- Giving the removal dates as Amazon's window. They are bounds worked out from the
+  shipping day and the request day.
+- Looking for the marketplaces of the account among refunds only. A store without refunds
+  still has siblings with refunds.
 - Dating a shipment by its first receipt in the ledger when the ledger holds only a late
   receipt of an old shipment. The calculator checks that the receipts add up.
 - Listing deleted, cancelled or still-receiving shipments.
