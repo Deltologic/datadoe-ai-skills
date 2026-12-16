@@ -227,9 +227,20 @@ Organic rank is out of scope. This skill does not read or estimate it.
    the Search Query Performance comparison; run it only if the user wants it.
 7. Stop. The live update runs only after a later message that is exactly
    `apply` and refers to this preview. Then `actions_start` with
-   `dryRun: false` for the validated batches only, poll `actions_get`, and
-   report each target Amazon accepted. Any other reply edits the list or
-   stops. Nothing has changed until that live call succeeds.
+   `dryRun: false` and a new `idempotencyKey` per batch, for the validated
+   batches only, poll `actions_get`, and report each target Amazon accepted.
+   Any other reply edits the list or stops. Nothing has changed until that
+   live call succeeds.
+   **Safe retry:** use one new `idempotencyKey` per live `actions_start` call (one per batch,
+   for example `profit-bids:<uuid>`); an edited or re-approved list always gets a new key. If
+   the live call times out or returns no answer, resend exactly the same request with the same
+   key: DataDoe returns the original Action (`idempotency.replayed: true`) and does not apply the bids
+   twice. `ACTION_IDEMPOTENCY_CONFLICT` (HTTP 409) means the key was used for a different
+   request: stop, read the original Action with `actions_get` using the `actionId` in the error
+   (or find it with `actions_list`), and report it before any new key. A replay of a FAILED
+   Action returns that failure; retry only with a new key after the user approves again.
+   `ACTION_IDEMPOTENCY_RESULT_EXPIRED` (HTTP 410): read the Action history with `actions_list`
+   first. `ACTION_IDEMPOTENCY_UNAVAILABLE`: nothing was started; stop and report.
 
 ## Output format
 
@@ -287,6 +298,8 @@ bid does not change until the user replies `apply`.
   immature profit rows?
 - Did each action carry at most 25 targets, and did dry run return
   `actionId: null` before any `apply`?
+- Did each live call carry its own new `idempotencyKey`, and did any
+  retry reuse that same key?
 - Did I avoid organic rank, and avoid letting Search Query Performance change
   a bid?
 - Right marketplace and currency?
