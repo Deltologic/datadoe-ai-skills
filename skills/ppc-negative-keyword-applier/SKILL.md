@@ -250,7 +250,8 @@ the top spenders.
    (or find it with `actions_list`), and report it before any new key. A replay of a FAILED
    Action returns that failure; retry only with a new key after the user approves again.
    `ACTION_IDEMPOTENCY_RESULT_EXPIRED` (HTTP 410): read the Action history with `actions_list`
-   first. `ACTION_IDEMPOTENCY_UNAVAILABLE`: nothing was started; stop and report.
+   first. `ACTION_IDEMPOTENCY_UNAVAILABLE`: this call started nothing. If it was a retry, check
+   `actions_list` for the first call's Action before reporting; stop and report.
 
 ## Output format
 
