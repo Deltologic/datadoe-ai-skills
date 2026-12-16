@@ -134,8 +134,19 @@ guardrails below.
 5. **dryRun:** `actions_start` `AMAZON_ADS_TARGETS_UPDATE` with `dryRun: true` and the
    payload shape above. Confirm `status: VALIDATED, valid: true, actionId: null`, then
    show the full before/after bid table.
-6. On explicit approval only: `actions_start` again with `dryRun: false`, poll
-   `actions_get`, report per-target acceptance. Otherwise stop - nothing changed.
+6. On explicit approval only: `actions_start` again with `dryRun: false` and an
+   `idempotencyKey`, poll `actions_get`, report per-target acceptance. Otherwise stop -
+   nothing changed.
+   **Safe retry:** use one new `idempotencyKey` per live `actions_start` call (one per batch,
+   for example `bid-optimizer:<uuid>`); an edited or re-approved list always gets a new key. If
+   the live call times out or returns no answer, resend exactly the same request with the same
+   key: DataDoe returns the original Action (`idempotency.replayed: true`) and does not apply the bids
+   twice. `ACTION_IDEMPOTENCY_CONFLICT` (HTTP 409) means the key was used for a different
+   request: stop, read the original Action with `actions_get` using the `actionId` in the error
+   (or find it with `actions_list`), and report it before any new key. A replay of a FAILED
+   Action returns that failure; retry only with a new key after the user approves again.
+   `ACTION_IDEMPOTENCY_RESULT_EXPIRED` (HTTP 410): read the Action history with `actions_list`
+   first. `ACTION_IDEMPOTENCY_UNAVAILABLE`: nothing was started; stop and report.
 
 ## Output format
 
@@ -172,6 +183,7 @@ actionId: null`) even when Actions are disabled - so the preview is always safe 
 - Did I dryRun and confirm `VALIDATED` / `actionId: null` + show before/after before any
   real write?
 - Explicit approval before `dryRun: false`?
+- Did each live call carry its own new `idempotencyKey`, and did any retry reuse that same key?
 - Right marketplace + currency for the account?
 
 ## Common mistakes
