@@ -117,7 +117,7 @@ far below units sold.
   means "not in that week's list", not zero. Leave pairs that are not comparable out
   and count them. A product whose money keywords all turn out not comparable or head
   terms (step 5) is treated like a product with no money keyword (next bullet); in the
-  store view its cause reads "no clear cause - its keywords miss weeks to compare".
+  store view its cause reads "no clear cause - no keyword to compare".
 - A product with no money keyword sells on many small queries. In the store view do
   not judge its shares; it still gets the offer check, and without an offer cause it
   gets "no clear cause - spread over small queries". In the product view the user asked
