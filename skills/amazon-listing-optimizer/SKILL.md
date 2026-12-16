@@ -211,7 +211,9 @@ review text: ask the user to paste a few, or skip this and say so.
 - MCP base: `https://mcp.datadoe.com/mcp/v1`
 - Data sources (resolve each by table name with `exports_sources_get`):
   - `amazon_child_product_organic_search_ranks_per_week` (SQP) - the funnel engine and
-    the one required source. Per query: `search_query_volume`,
+    the one required source; like Brand Analytics, it needs Brand Registry and the Brand
+    Analytics Selling Partner API role, and it is not available for Vendor Central. Per
+    query: `search_query_volume`,
     `child_asin_impression_count` + `search_query_total_impression_count`,
     `child_asin_click_count` + `search_query_total_click_count`,
     `child_asin_add_to_cart_count`, `child_asin_purchase_count` +
@@ -352,6 +354,13 @@ review text: ask the user to paste a few, or skip this and say so.
      columns, monthly rows) or run in **"snapshot" mode** on the weeks that exist - and
      say so in the header: which periods the analysis rests on and how stale they are.
      Never present a one-week sample as an 8-week trend.
+     If the probe returns no weeks for the ASIN, say that SQP exists only for the ASINs
+     on the seller's SQP list (up to 252 per Seller Central connection, locked for 72
+     hours after a change). Once the ASIN is added, DataDoe downloads its six latest
+     weeks and six latest months, often within several hours, sometimes a day or longer.
+     Vendor Central and ads-only accounts, Seller Central accounts without Brand
+     Registry and the Brand Analytics Selling Partner API role, and Amazon stores
+     without SQP get no SQP data.
    - **4b. Funnel pull.** `exports_create` on the SQP source for the ASIN over the window
      (or the periods found in 4a), grouped by `search_query`, pulling BOTH the
      `child_asin_*` and the `search_query_total_*` columns so you can benchmark against
