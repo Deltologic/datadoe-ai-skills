@@ -73,7 +73,8 @@ far below units sold.
 - An SQP week runs Sunday to Saturday; `date` is the Sunday. Amazon publishes a week
   after Monday 12:00 UTC and DataDoe retries a missed week through Saturday, so the
   newest week in the table is usually, not always, the week that just ended: name its
-  date.
+  date. If the week that just ended is not in yet, say it can still arrive until the
+  Saturday after it.
 - Use the **unbroken run of weeks that ends at the newest week**. A missing week ends
   the run; weeks before the gap are not used. If the user asked for more weeks than the
   run holds, say how many there are in the first line of the answer.
@@ -114,7 +115,9 @@ far below units sold.
 - A pair is **comparable** when it has a row in at least 2 weeks of each window.
   Amazon's report holds at most 100 queries per product and week, so a missing row
   means "not in that week's list", not zero. Leave pairs that are not comparable out
-  and count them.
+  and count them. A product whose money keywords all turn out not comparable or head
+  terms (step 5) is treated like a product with no money keyword (next bullet); in the
+  store view its cause reads "no clear cause - its keywords miss weeks to compare".
 - A product with no money keyword sells on many small queries. In the store view do
   not judge its shares; it still gets the offer check, and without an offer cause it
   gets "no clear cause - spread over small queries". In the product view the user asked
@@ -146,7 +149,7 @@ Check in this order; the first that fits wins.
 | # | Cause | How to tell | What it means |
 |---|---|---|---|
 | 1 | **Offer** | An "after" week has no units shipped and either a Buy Box under 90% or no page views at all while the "before" window had them (the listing was not reachable); or the Buy Box of an "after" week is under 90% and at least 5 points under the rate of the whole "before" window (both weighted by page views, step 7); or the average price paid rose by 5% or more while units fell | Stock, Buy Box, listing status or price. Fix the offer; the copy is not the cause |
-| 2 | **Swap between your own products** | A stage is down; on the query where it fell most, another of your tracked products gained at that stage at least half of the share points this product lost (step 8); and at that stage all your tracked products together fell by less than 10%, or rose, on the same queries | Another of your products took the place. Decide which should lead |
+| 2 | **Swap between your own products** | A stage is down; on the query where it lost the most (step 8), another of your tracked products gained at that stage at least half of the share points this product lost (step 8); and at that stage all your tracked products together fell by less than 10%, or rose, on the same queries | Another of your products took the place. Decide which should lead |
 | 3 | **Shown less** | Impression share is down | Check that the query's words are in the title, bullets and backend terms, and whether ads still run on it |
 | 4 | **Clicked less** | Impression share held, click share is down | What shoppers see in the results: main image, title, price, rating, badge |
 | 5 | **Bought less** | Click share held, purchase share is down | The product page: price, reviews, bullets, images, delivery promise |
@@ -229,9 +232,11 @@ listing problem.
   the user's own keyword list.
 - A DataDoe seller id is one marketplace, so SQP exports need no marketplace filter.
 - SQP exists only for the ASINs on the seller's SQP list (up to 252 per Seller Central
-  connection; the list is locked for 72 hours after a change). If the weekly probe
-  returns nothing, say which case it can be: the list is empty; ASINs were just added and
-  DataDoe's first download has not finished (often several hours, sometimes a day or
+  connection, so a list of 252 is full; the list is locked for 72 hours after a change;
+  `sqp_asins_get` shows it). If the weekly probe returns nothing (in the product view:
+  nothing for a named product), say which case it can be: the product is not on the
+  list; the list is empty; ASINs were just added and DataDoe's first download has not
+  finished (often several hours, sometimes a day or
   longer); or the account cannot get SQP (Vendor Central or ads-only, no Brand Registry
   or Brand Analytics Selling Partner API role, or an Amazon store without SQP).
 - **Keep every SQP export grouped and small.** A grouped export returns only the
@@ -261,7 +266,8 @@ and never pulls raw rows: the server ranks the products, and the detail is pulle
    `in` the named products and grouped by `["date", "child_asin"]`, so each product's
    weeks and purchases show. Find the unbroken run that ends at the newest week and set
    the two windows (framework 2). The weekly purchase sums give the store's (or the
-   products') search purchases before and after.
+   products') search purchases before and after. If the probe returns nothing, or
+   nothing for a named product, see Configuration (the SQP list) for what to say.
    - Fewer than 4 weeks: the same probe on the monthly source over the last 6 months.
      Two complete months or more: run steps 3 to 10 on the monthly source with the
      latest month as "after" and the one before as "before".
@@ -270,17 +276,23 @@ and never pulls raw rows: the server ranks the products, and the detail is pulle
      to the named products), `sum` of the six counts as in step 5 (the product's
      purchases as `purchases`), `sum(search_query_volume)` and `count(search_query)`,
      ordered by `purchases` descending, `limit: 30`. For the score, one more export on
-     the newest week only, same `groupBy`, `max(child_asin_search_query_score)` (one row
-     per product, query and week, so this is that week's value). Report the shares from
-     the first export and the scores from the second (Output format) and stop.
+     the newest week only, same `groupBy`, filtered with `child_asin` and `search_query`
+     `in` the products and queries of those 30 rows, `max(child_asin_search_query_score)`
+     (one row per product, query and week, so this is that week's value), `limit: 300`;
+     if it returns exactly 300 rows, run it again in two halves of the products. Keep
+     only the 30 pairs; a pair with no row in the newest week shows its score as "-".
+     Report the shares from the first export and the scores from the second (Output
+     format) and stop.
 3. **Product screen.** Two exports, `groupBy: ["child_asin"]`,
    `sum(child_asin_purchase_count)` as `purchases`:
    - the "before" window, ordered by `purchases` descending, `limit: 100`;
-   - the "after" window, filtered with `child_asin` `in` those products.
+   - the "after" window, filtered with `child_asin` `in` those products, `limit: 100`.
 
-   Loss = before minus after. Take the 10 products with the most purchases lost,
-   leaving out any that lost fewer than 5. A product outside the 100 lost at most the
-   purchases of the 100th: if that is more than the 10th loss, say the screen may
+   Loss = before minus after; a product with no row in the "after" export has 0 after,
+   unless `sqp_asins_get` shows it is no longer on the SQP list: then leave it out and
+   say so. Take the 10 products with the most purchases lost, leaving out any that lost
+   fewer than 5. A product outside the 100 lost at most the purchases of the 100th: if
+   that is more than the 10th loss, say the screen may
    have missed a product.
 4. **Money keywords.** One export over both windows together, filtered with
    `child_asin` `in` the 10 products, `groupBy: ["child_asin", "search_query"]`,
@@ -291,7 +303,9 @@ and never pulls raw rows: the server ranks the products, and the detail is pulle
    searches. With a tie at 10th place in step 3, "the 10 products" in steps 4 to 9 means
    all the products kept. A product with no row here has no money keyword (framework
    3); in the product view, run the same export with `sum(child_asin_click_count)` as
-   `clicks` and `having` `clicks >= 20` for it instead.
+   `clicks` and `having` `clicks >= 20` for it instead. A product whose pairs all turn
+   out not comparable or head terms in step 5 is treated the same way: in the product
+   view, run that clicks export for it after step 5, then step 5 again on those queries.
 5. **Before and after.** Two exports, one per window, `groupBy: ["child_asin",
    "search_query"]`, filtered with `child_asin` `in` the 10 products and `search_query`
    `in` the queries kept in step 4. Aggregations: `sum` of
@@ -319,25 +333,27 @@ and never pulls raw rows: the server ranks the products, and the detail is pulle
    - For the products with a week whose lowest day is under 90%, or with a week of no
      units, one more export: those products only, both windows, `groupBy: ["date",
      "child_asin"]` with no `dateInterval` (one row per day), `max(avg_buybox_percentage)`
-     and `max(total_page_views)`. A week's Buy Box = the sum of Buy Box x page views
-     over its days, divided by the sum of page views; the "before" rate is the same sum
+     and `max(total_page_views)`, `limit: 1000`. A week's Buy Box = the sum of Buy Box
+     x page views over its days, divided by the sum of page views; the "before" rate is
+     the same sum
      over the whole "before" window. The offer rule compares each "after" week with
      the "before" rate. Leave out days with an empty Buy Box (not published yet). A
      week with no page views has no Buy Box rate: say "no page views", and with no
      units as well it falls under the "not reachable" rule (framework 5, cause 1).
 8. **Your products together** (the swap check). Only for products with a stage down
-   that the offer check did not explain. Take their money keywords where the share at
-   that stage fell by 20% or more (floor or not), strongest first, at most 15 queries
-   in total.
+   that the offer check did not explain. Take the 5 such products with the most
+   purchases lost and, for each, its money keywords where the share at that stage fell
+   by 20% or more (floor or not), strongest first, at most 3 per product (15 in total).
    - One export over both windows, filtered with `search_query` `in` those queries,
      `groupBy: ["date", "search_query"]`, `sum` of `child_asin_impression_count`,
      `child_asin_click_count` and `child_asin_purchase_count` (all your tracked
      products together) and `max` of the three query totals (the same on every row of
      a query and week). Sum the weeks of each window, then divide. For each flagged
      product, add up its own queries and compare the windows.
-   - For each of those products (at most 5), one export filtered to its query with the
-     largest fall in counts at that stage (the most impressions, clicks or purchases
-     lost, not the largest percentage), over both windows, `groupBy: ["date",
+   - For each of those products, one export filtered to one of its queries from the
+     first export: the one with the most share points lost at that stage times that
+     query's "after" total at that stage (so a query whose searches rose still counts),
+     over both windows, `groupBy: ["date",
      "child_asin"]`, `sum` of the three counts. Products that share that query share
      one export. Divide each product's counts by that query's window totals from the
      first export: the product that gained is the one whose share at that stage rose
