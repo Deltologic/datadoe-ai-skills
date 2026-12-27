@@ -272,7 +272,8 @@ Say these when they apply, not as a list in every answer.
   are in it. With more than 5 ids, run one export per group of up to 5 and add
   the rule `marketplace_country_code` `notNull` to `returns` and
   `reimbursements_customer_returns` in every export after the first, so those rows are
-  read once.
+  read once. That rule is for groups of seller ids only: the date parts of one group
+  (below) are read without it.
 - **Which marketplaces are the account.** Each refund gets the window of its own
   marketplace. Two sellers are the same Amazon account when their settlement rows carry the
   same `marketplace_seller_id` and their marketplaces are in the same region (step 8). The
@@ -370,7 +371,7 @@ Dates come from `plan`. Aliases must be exactly these: the calculator reads them
 | `warehouse_events` | FBA Ledger Details | `event_type = Adjustments`, `reason in` `M,5,E,6,7,H,K,U`, and no filter on the reconciled quantities (reconciled losses are needed to place the payments); columns `date`, `fnsku`, `msku`, `child_asin`, `reference_id`, `quantity`, `fulfillment_center`, `disposition`, `reason`, `country`, `reconciled_quantity`, `unreconciled_quantity` |
 | `found` | FBA Ledger Details | `event_type = Adjustments`, `reason = F`; `groupBy ["date", "fnsku"]`, `dateInterval: "DAY"`; `sum` of `quantity` as `units` |
 | account lookup (for `marketplaces`) | Settlements & P&L Components | the seller of step 1 and the other sellers together, the `account_lookup` dates, no filter; `groupBy ["seller_or_vendor_id", "marketplace_seller_id", "marketplace_country_code"]`; `count` of `amazon_order_id` as `lines` |
-| `refunds` | Settlements & P&L Components | `settlement_type = REFUND`, `order_fulfillment_channel = Amazon`; `groupBy ["amazon_order_id", "sku", "child_asin", "currency", "marketplace_country_code", "transaction_posted_date", "date"]`, `dateInterval: "DAY"`; `sum` of `refunded_amount` as `refunded` |
+| `refunds` | Settlements & P&L Components | the seller ids of `same_account`; `settlement_type = REFUND`, `order_fulfillment_channel = Amazon`; `groupBy ["amazon_order_id", "sku", "child_asin", "currency", "marketplace_country_code", "transaction_posted_date", "date"]`, `dateInterval: "DAY"`; `sum` of `refunded_amount` as `refunded` |
 | `returns` | Returns (FBA & FBM) | the seller ids of `same_account`; `amazon_fulfillment_channel = FBA`; `groupBy ["amazon_order_id", "sku", "child_asin", "marketplace_country_code"]`; `sum` of `quantity` as `units`, `min` of `date` as `first_return` |
 | returns range (for `returns_history`) | Returns (FBA & FBM) | the seller ids of `same_account`; `amazon_fulfillment_channel = FBA`; no `groupBy`; `min` of `date` as `first_day` (the first day inside the range `plan` gives, which is enough); `JSON`, `limit` 1 |
 | `removal_shipments` | FBA Removal Shipments | `removal_order_type = Return`; columns `fba_removal_order_id`, `sku`, `fnsku`, `disposition`, `request_date`, `shipment_date`, `removal_shipment_no`, `shipped_quantity`, `carrier`, `fba_removal_shipment_tracking_number`, `removal_order_type` |
@@ -381,7 +382,9 @@ never received. Its filter leaves out the rows of a shipment that carry no plan 
 that was received without being on the plan), so the totals in `shipments` are always read
 by shipment id, without that filter. `legacy_last_seen_at` is the time of the read that
 carries the shipped and received units. When you split an export by dates, the parts must
-not overlap.
+not overlap. `returns` is grouped without a date, so an order line with returns in two
+date parts comes back in both, each with its own units: the calculator adds them up, and
+counts a row that is the same in two files once.
 
 The dates of an export on Settlements & P&L Components select by `date`, the day a
 transaction was released to the payout, which is on or after the day it was posted. So the
