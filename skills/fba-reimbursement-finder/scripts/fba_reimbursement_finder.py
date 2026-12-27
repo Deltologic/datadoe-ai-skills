@@ -106,7 +106,8 @@ REQUIRED = {
     "found": ("date", "fnsku", "units"),
     "refunds": ("amazon_order_id", "sku", "child_asin", "currency", "marketplace_country_code",
                 "transaction_posted_date", "date", "refunded"),
-    "returns": ("amazon_order_id", "sku", "child_asin", "units", "first_return"),
+    "returns": ("amazon_order_id", "sku", "child_asin", "marketplace_country_code", "units",
+                "first_return"),
     "removal_shipments": ("fba_removal_order_id", "sku", "fnsku", "disposition", "request_date",
                           "shipment_date", "removal_shipment_no", "shipped_quantity", "carrier",
                           "fba_removal_shipment_tracking_number", "removal_order_type"),
@@ -971,6 +972,22 @@ def check_inbound(run, files, today, policy, confirmed, store):
                      ("not_closed", apart["not_closed"])):
         not_judged[key] = sorted((brief(s) for s in ids),
                                  key=lambda i: (-(i["short_units"] or 0), i["shipment_id"]))
+    # A shipment the dates cannot place has two bounds when it has a plan date: the window
+    # has closed if it was delivered on the plan date, and is open at the latest until the
+    # same window counted from the last day a plan is delivered. One with no unit received
+    # and no receipt in the ledger was lost on the way or never sent: it is named in the
+    # answer, because it can hold more units than every list.
+    for item in not_judged["not_dated"]:
+        ship = shipments[item["shipment_id"]]
+        item["nothing_received"] = bool(ship["received"] is not None and ship["received"] <= 0
+                                        and (ship.get("ledger_units") or 0) <= 0)
+        item["file_by_if_delivered_on_the_plan_date"] = item["file_by_at_the_latest"] = None
+        if ship["plan"]:
+            closed_on = add_months(ship["plan"], months)
+            item["file_by_if_delivered_on_the_plan_date"] = closed_on.isoformat()
+            item["file_by_at_the_latest"] = (closed_on + dt.timedelta(days=PLAN_TO_DELIVERY_DAYS)).isoformat()
+    counts["closed_not_dated_nothing_received"] = sum(1 for i in not_judged["not_dated"]
+                                                      if i["nothing_received"])
     not_judged["not_in_the_shipment_table"] = sorted(
         ref for ref in receipts if ref.upper().startswith("FBA") and ref not in shipments)
     counts["ledger_shipments_not_in_the_shipment_table"] = len(not_judged["not_in_the_shipment_table"])
@@ -1256,7 +1273,18 @@ def check_customer_returns(run, files, today, store, overrides):
                                     "account only." % ", ".join(foreign)}])
 
     returned = collections.defaultdict(list)        # order -> [{sku, asin, units}]
+    # A return is tied to the marketplace of its order, and comes only with the seller id of
+    # that marketplace. A row that could not be tied to a marketplace carries none: it
+    # belongs to the whole account and comes with every seller id. So the marketplaces seen
+    # here say whose returns were read.
+    returns_of, seen_returns = set(), set()
     for row in data["returns"]:
+        key = tuple(clean(row.get(c)) for c in REQUIRED["returns"])
+        if key in seen_returns:
+            continue                    # the same row from two files: the reads overlap
+        seen_returns.add(key)
+        if clean(row.get("marketplace_country_code")):
+            returns_of.add(store_key(row.get("marketplace_country_code")))
         order = clean(row.get("amazon_order_id"))
         if order and units(row.get("units")) > 0:
             returned[order].append({"sku": clean(row.get("sku")), "asin": clean(row.get("child_asin")),
@@ -1338,6 +1366,15 @@ def check_customer_returns(run, files, today, store, overrides):
         by_order[order].append({"order_id": order, "sku": sku, "asin": entry["asin"],
                                 "marketplace": key, "currency": entry["currency"],
                                 "first": min(entry["posted"]), "events": events})
+    # With several marketplaces of the account in the run, one whose returns are not in
+    # the files cannot be judged: every refund there would look like a refund without a
+    # return. Its returns are in the files when a row carries the marketplace, or when one
+    # of its refunded orders has a return row. With one marketplace the seller that was
+    # read is its own, and no return at all is a result.
+    for order, lines in by_order.items():
+        if order in returned:
+            returns_of.update(line["marketplace"] for line in lines)
+    without_returns = collections.Counter()
     alias_text = {"returned": "a return of SKU %s, another SKU of the same ASIN",
                   "reimbursed": "a reimbursement for SKU %s, another SKU of the same ASIN",
                   "reimbursed_with_nothing_paid": "a reimbursement of 0.00 for SKU %s, another SKU "
@@ -1421,6 +1458,10 @@ def check_customer_returns(run, files, today, store, overrides):
             if history_first > first - dt.timedelta(days=RETURN_LOOKBACK_DAYS):
                 counts["returns_history_too_short"] += 1
                 continue
+            if len(same) > 1 and line["marketplace"] not in returns_of:
+                counts["returns_of_the_marketplace_not_read"] += len(inside)
+                without_returns[line["marketplace"]] += len(inside)
+                continue
             if state is None and maybe:
                 state = "to_verify"
             name = state or "to_check"
@@ -1442,6 +1483,17 @@ def check_customer_returns(run, files, today, store, overrides):
                       "message": "%d refund row(s) have no order id, amount or posting date. Not "
                                  "judged: read the refunds again if this is more than a few."
                                  % counts["refund_rows_without_order_amount_or_date"]})
+    for key in sorted(without_returns):
+        notes.append({"code": "RETURNS_NOT_READ_FOR_MARKETPLACE",
+                      "message": "Not judged: %s. The returns files hold no return of that "
+                                 "marketplace, so its %d refund(s) inside the window cannot be "
+                                 "told from refunds without a return. A return comes only with "
+                                 "the seller id of its marketplace: read `returns`, the returns "
+                                 "range and `reimbursements_customer_returns` with exactly the "
+                                 "seller ids of marketplaces.same_account and run again. If "
+                                 "they were read that way, the Returns table holds no FBA "
+                                 "return there in this period."
+                                 % (key, without_returns[key])})
     if counts["returns_history_too_short"]:
         notes.append({"code": "RETURNS_HISTORY_TOO_SHORT",
                       "message": "The Returns table starts on %s. %d refund(s) are too old for "
@@ -1449,6 +1501,7 @@ def check_customer_returns(run, files, today, store, overrides):
                                  % (history_first.isoformat(), counts["returns_history_too_short"])})
     result = {"status": "ok", "windows": windows, "marketplaces_read": sorted(same),
               "marketplaces_not_verified": not_verified,
+              "marketplaces_without_returns": sorted(without_returns),
               "returns_history_first_day": history_first.isoformat(),
               "notes": notes, "counts": dict(sorted(counts.items())), "totals": {}}
     for name, rows in lists.items():
@@ -1752,6 +1805,18 @@ def summary(result, top):
                     % (pay["payments"], pay["units_marked_on_shipments"], pay["of_those_paid_at_most"]))
             say("  not judged: " + ", ".join("%d %s" % (len(v), k.replace("_", " "))
                                              for k, v in part["not_judged"].items()))
+            unreceived = [i for i in part["not_judged"]["not_dated"] if i.get("nothing_received")]
+            if unreceived:
+                say("  not dated and no unit received, was it sent?: %d shipment(s), %s unit(s) shipped"
+                    % (len(unreceived), whole(sum(i["units_shipped"] or 0 for i in unreceived))))
+                for item in unreceived[:top]:
+                    bounds = "no plan date"
+                    if item["file_by_at_the_latest"]:
+                        bounds = ("window closed on %s if delivered on the plan date, open until %s "
+                                  "at the latest" % (item["file_by_if_delivered_on_the_plan_date"],
+                                                     item["file_by_at_the_latest"]))
+                    say("    %s | shipped %s, received 0 | plan %s | %s"
+                        % (item["shipment_id"], item["units_shipped"], item["plan_created"], bounds))
         elif name == "warehouse":
             say("  check now: %s unit(s), %s | wait: %s unit(s) | weak: %s unit(s)"
                 % (t["check_now"]["units"], money_text(t["check_now"]["value"]),
@@ -1784,6 +1849,9 @@ def summary(result, top):
             if part["marketplaces_not_verified"]:
                 say("  NOT COVERED, could not be tied to this account: %s"
                     % ", ".join(part["marketplaces_not_verified"]))
+            if part["marketplaces_without_returns"]:
+                say("  NOT JUDGED, no return of the marketplace in the returns files: %s"
+                    % ", ".join(part["marketplaces_without_returns"]))
         else:
             say("  to confirm: %d parcel(s), %s unit(s), %s (window dates are estimates; "
                 "reimbursements are not checked)"
@@ -2138,7 +2206,18 @@ def selftest():
              and not r["not_judged"]["not_dated"] and r["counts"]["closed_past_the_window"] == 1, str(r))
         r = inbound([["FBA1", "CLOSED", 100, 90, 2, "2026-01-20", "2026-12-01"]], lines, part, worth)
         case("inbound plan just outside is not dated", not r["to_claim"]
-             and r["not_judged"]["not_dated"][0]["plan_created"] == "2026-01-20", str(r))
+             and r["not_judged"]["not_dated"][0]["plan_created"] == "2026-01-20"
+             and r["not_judged"]["not_dated"][0]["nothing_received"] is False
+             and r["not_judged"]["not_dated"][0]["file_by_if_delivered_on_the_plan_date"] == "2026-10-20"
+             and r["not_judged"]["not_dated"][0]["file_by_at_the_latest"] == "2027-01-18"
+             and "closed_not_dated_nothing_received" not in r["counts"], str(r))
+        r = inbound([["FBA1", "CLOSED", 100, 0, 2, "2026-01-20", "2026-12-01"]], lines, [], worth)
+        case("inbound nothing received and not dated is named with both bounds",
+             not r["to_claim"] and not r["nothing_received"]
+             and r["not_judged"]["not_dated"][0]["nothing_received"] is True
+             and r["not_judged"]["not_dated"][0]["units_shipped"] == 100
+             and r["not_judged"]["not_dated"][0]["file_by_at_the_latest"] == "2027-01-18"
+             and r["counts"]["closed_not_dated_nothing_received"] == 1, str(r))
         r = inbound([["FBA9", "CLOSED", 100, 90, 2, "2026-10-28", "2026-12-02"]],
                     [["FBA9", "A", "XA", 60, 50, "CLOSED", "B0A"], ["FBA9", "B", "XB", 40, 40, "CLOSED", "B0B"]],
                     [], worth, ledger={"first_day": "2025-11-01", "last_day": "2026-11-10"})
@@ -2457,7 +2536,12 @@ def selftest():
              r["totals"]["check_now"]["units"] == 5 and r["counts"]["not_a_loss"] == 1, str(r))
 
         # ---- customer returns
-        def returns(refund_rows, returned_rows, reimb, **extra):
+        def returns(refund_rows, returned_rows, reimb, other_returns=True, **extra):
+            # every marketplace with a refund also has a return of some other order, as an
+            # account that was read in full does; other_returns=False leaves them out
+            if other_returns:
+                returned_rows = returned_rows + [["RET-" + country, "Z", "B-Z", country, 1, "2026-09-10"]
+                                                 for country in sorted({row[4] for row in refund_rows})]
             run = {"today": "2026-12-03", "store": "US", "returns_history": {"first_day": "2025-01-01"},
                    "marketplaces": {"same_account": ["US", "CA"], "not_verified": []},
                    "files": {"refunds": [_write(folder, "refunds.csv", list(REQUIRED["refunds"]), refund_rows)],
@@ -2471,8 +2555,8 @@ def selftest():
                    released=None):
             return [order, sku, asin or "B-" + sku, currency, country, day, released or day, amount]
 
-        def came_back(order, sku="A", asin=None, day="2026-09-10"):
-            return [order, sku, asin or "B-" + sku, 1, day]
+        def came_back(order, sku="A", asin=None, day="2026-09-10", country="US"):
+            return [order, sku, asin or "B-" + sku, country, 1, day]
 
         def paid_cr(day, rid, order, sku="A", quantity=1, amount=15, asin=None):
             row = [day, rid, "", order, "CustomerReturn", sku, "X" + sku, quantity, amount,
@@ -2511,7 +2595,7 @@ def selftest():
              [i["sku"] for i in r["reimbursed_with_nothing_paid"]] == ["A"]
              and [i["sku"] for i in r["to_check"]] == ["B"]
              and r["totals"]["reimbursed_with_nothing_paid"]["refunded"] == {"USD": 20.0}, str(r))
-        r = returns(ab, [["O1", "A", "B-A", 2, "2026-09-10"]], [])
+        r = returns(ab, [["O1", "A", "B-A", "US", 2, "2026-09-10"]], [])
         case("returns more returned units of one SKU say nothing about another SKU",
              [i["sku"] for i in r["to_check"]] == ["B"] and not r["to_verify"], str(r))
         r = returns(ab, [], [paid_cr("2026-10-10", "P1", "O1", quantity=2)])
@@ -2569,7 +2653,7 @@ def selftest():
              and r["to_verify"][0]["also_on_this_order"]
              == ["2 refunds of this line; for its SKU the order has 1 returned unit(s)"]
              and "returned" not in r["counts"], str(r))
-        r = returns(two_days, [["O1", "A", "B-A", 2, "2026-09-10"]], [])
+        r = returns(two_days, [["O1", "A", "B-A", "US", 2, "2026-09-10"]], [])
         case("returns two returned units settle two refunds of a line", not r["to_check"]
              and not r["to_verify"] and r["counts"] == {"returned": 1}, str(r))
         r = returns(two_days, [came_back("O1")], [paid_cr("2026-10-10", "P1", "O1")])
@@ -2584,7 +2668,7 @@ def selftest():
              [i["refunded"] for i in r["to_verify"]] == [80.0] and r["counts"]["past_the_window"] == 1, str(r))
         # two refund lines of one ASIN: what SKU A has beyond its own line is not SKU B's
         twin = [refund("O1", "2026-09-01", asin="B0P"), refund("O1", "2026-09-01", amount=-500, sku="B", asin="B0P")]
-        r = returns(twin, [["O1", "A", "B0P", 2, "2026-09-10"]], [])
+        r = returns(twin, [["O1", "A", "B0P", "US", 2, "2026-09-10"]], [])
         case("returns a second returned unit of SKU A does not settle SKU B of the same ASIN",
              [i["sku"] for i in r["to_check"]] == ["B"] and not r["to_verify"]
              and r["counts"]["returned"] == 1, str(r))
@@ -2596,7 +2680,7 @@ def selftest():
              not r["to_check"] and [i["sku"] for i in r["to_verify"]] == ["B", "A"]
              and r["to_verify"][0]["also_on_this_order"]
              == ["a return of SKU X, another SKU of the same ASIN"], str(r))
-        r = returns(twin, [["O1", "X", "B0P", 2, "2026-09-10"]], [])
+        r = returns(twin, [["O1", "X", "B0P", "US", 2, "2026-09-10"]], [])
         case("returns two units under a third SKU of the ASIN settle both lines",
              not r["to_check"] and not r["to_verify"]
              and r["counts"]["returned_under_another_sku_of_the_asin"] == 2, str(r))
@@ -2668,6 +2752,54 @@ def selftest():
         r = returns([refund("O1", "09/01/2026")], [], [])
         case("returns a refund date that cannot be read blocks",
              r["blockers"][0]["code"] == "DATE_NOT_READABLE", str(r))
+
+        # several marketplaces of one account: a return comes only with the seller id of
+        # its marketplace, so a marketplace with no return in the files was not read
+        ca_open = refund("O9", "2026-09-10", amount=-30, currency="CAD", country="CA")
+        both = [refund("O1", "2026-09-01"), ca_open]
+        r = returns(both, [came_back("O2")], [], other_returns=False)
+        case("returns a marketplace with no return in the files is not judged",
+             [i["order_id"] for i in r["to_check"]] == ["O1"]
+             and r["counts"]["returns_of_the_marketplace_not_read"] == 1
+             and r["marketplaces_without_returns"] == ["CA"]
+             and [n["code"] for n in r["notes"]] == ["RETURNS_NOT_READ_FOR_MARKETPLACE"]
+             and r["totals"]["to_check"]["refunded"] == {"USD": 20.0}, str(r))
+        r = returns(both, [came_back("O2"), came_back("X1", country="CA")], [], other_returns=False)
+        case("returns a marketplace with a return of another order is judged",
+             sorted(i["order_id"] for i in r["to_check"]) == ["O1", "O9"]
+             and r["marketplaces_without_returns"] == [] and not r["notes"], str(r))
+        ca_second = refund("O10", "2026-09-10", amount=-30, currency="CAD", country="CA")
+        r = returns(both + [ca_second], [came_back("O2"), came_back("O9", country="")], [],
+                    other_returns=False)
+        case("returns a return without a marketplace settles its order and shows its marketplace was read",
+             sorted(i["order_id"] for i in r["to_check"]) == ["O1", "O10"]
+             and r["counts"]["returned"] == 1 and r["marketplaces_without_returns"] == [], str(r))
+        r = returns(both, [came_back("X1", country="CA")], [], other_returns=False)
+        case("returns the store itself is not judged without its returns",
+             [i["order_id"] for i in r["to_check"]] == ["O9"]
+             and r["marketplaces_without_returns"] == ["US"], str(r))
+        r = returns([refund("O1", "2026-09-01")], [], [], other_returns=False,
+                    marketplaces={"same_account": ["US"], "not_verified": []})
+        case("returns one marketplace with no return at all is judged",
+             [i["order_id"] for i in r["to_check"]] == ["O1"]
+             and r["marketplaces_without_returns"] == [] and not r["notes"], str(r))
+        r = returns([refund("O1", "2026-10-01", currency="GBP", country="GB"),
+                     refund("O2", "2026-10-01", currency="EUR", country="DE")],
+                    [came_back("X1", country="GB")], [], other_returns=False, store="UK",
+                    marketplaces={"same_account": ["UK", "DE"], "not_verified": []})
+        case("returns rows of GB are the returns of the UK store",
+             [i["order_id"] for i in r["to_check"]] == ["O1"]
+             and r["marketplaces_without_returns"] == ["DE"], str(r))
+        one_unit = _write(folder, "returns.csv", list(REQUIRED["returns"]), [came_back("O1")])
+        run = {"today": "2026-12-03", "store": "US", "returns_history": {"first_day": "2025-01-01"},
+               "marketplaces": {"same_account": ["US"], "not_verified": []},
+               "files": {"refunds": [_write(folder, "refunds.csv", list(REQUIRED["refunds"]),
+                                            [refund("O1", "2026-09-01"), refund("O1", "2026-09-05")])],
+                         "returns": [one_unit, one_unit],
+                         "reimbursements_customer_returns": [_write(folder, "reimb_cr.csv", REIMB_HEADER, [])]}}
+        r = evaluate(run, folder)["customer_returns"]
+        case("returns a return row read twice is one returned unit",
+             not r["to_check"] and len(r["to_verify"]) == 2 and "returned" not in r["counts"], str(r))
 
         # ---- removals
         def removals(rows, **extra):
