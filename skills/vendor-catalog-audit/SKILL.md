@@ -75,7 +75,7 @@ Amazon.
 | Gap | Test |
 | --- | --- |
 | No backend keywords | `generic_keyword` is empty |
-| Title over the cap | the title is longer than 75 characters |
+| Title over the cap | the title is longer than 75 characters, on a listing that is not media |
 | Fewer than five bullet points | fewer than five of `bullet_point_1` to `bullet_point_5` are filled |
 | No main image | `main_image_url` is empty |
 
@@ -97,6 +97,12 @@ Amazon.
   title on its own. Measure `listing_name`, the title Amazon shows, and `item_name` when
   it is empty. Say how many are over, and how many of those are over 150. The two
   columns can differ: say how many listings are over the cap by `item_name` only.
+- **Media listings are left out of the title test.** The cap does not apply to books,
+  music, video and DVD. Tell them by `amazon_product_type` (for example `ABIS_BOOK`,
+  `ABIS_MUSIC`, `ABIS_VIDEO`, `ABIS_DVD`). A media listing has no title gap, whatever
+  the length of its title; the other three gaps are tested as usual. Say how many
+  listings were left out and name their product types, so the user can see what was
+  treated as media. When a product type is unclear, ask or leave it in and say so.
 - **The item highlight** (`title_differentiation`) is shown next to the title in search
   results, and Amazon ties it to the cap: its own listing error asks for an item name
   of at most 75 characters "to use item highlights". Count the listings that have one.
@@ -154,11 +160,17 @@ Amazon.
   It only reads. Check it first with `actions_details_schema_get`: it must be a read
   Action and switched on. When it is off, leave this section out and say where to turn
   it on (Settings > Actions). One Action for all the ASINs, not one per ASIN: `details`
-  is `{"asins": [...]}`. Read the result with `actions_get` when it has finished: one
-  entry per ASIN, each with a `publishRecordList`.
+  is `{"asins": [...]}`. Read the result with `actions_get` when it has finished.
+- **The result has two lists.** Amazon is asked per ASIN. An ASIN whose lookup worked
+  is in `success`, with a `publishRecordList`. An ASIN whose lookup failed is in
+  `error`, without one, and the Action then ends as `COMPLETED_WITH_ISSUES`.
+- **A failed lookup is "not checked", never "no A+ content".** An ASIN in `error`, or
+  in neither list, is shown as not checked, with Amazon's error, and stays out of the
+  A+ and Brand Story counts and out of "Fix first". The counts are then "of the <n>
+  checked". When the whole Action fails, leave the section out and say why.
 - A record says: this content is published on this ASIN, in this marketplace, in this
   language (`locale`). `contentType` `EMC` is A+ content of a vendor, `BrandStory` is a
-  Brand Story. An ASIN with an empty list has nothing published.
+  Brand Story. An ASIN in `success` with an empty list has nothing published.
 - **The language of the marketplace** is the test: `de_DE` on Amazon.de, `en_GB` on
   Amazon.co.uk, `fr_FR`, `it_IT`, `es_ES`, `en_US` on Amazon.com. A marketplace can
   carry versions in several languages; say which one was tested.
@@ -217,7 +229,7 @@ Amazon.
 
 | For | Source | Request |
 | --- | --- | --- |
-| the listings, with gap flags | Vendor Listings (`amazon_vendor_listings`) | `groupBy ["sku", "vendor_code", "child_asin", "brand", "listing_name", "item_name", "title_differentiation", "listing_is_suppressed"]`; `count` of `generic_keyword`, of `main_image_url` and of each of `bullet_point_1` to `bullet_point_5`; `max` of `issues_error_count`. A count is 1 when the field is filled and 0 when it is empty. |
+| the listings, with gap flags | Vendor Listings (`amazon_vendor_listings`) | `groupBy ["sku", "vendor_code", "child_asin", "brand", "amazon_product_type", "listing_name", "item_name", "title_differentiation", "listing_is_suppressed"]`; `count` of `generic_keyword`, of `main_image_url` and of each of `bullet_point_1` to `bullet_point_5`; `max` of `issues_error_count`. A count is 1 when the field is filled and 0 when it is empty. |
 | the days with sales | Sales, Traffic & Inventory by ASIN & Date (`amazon_vendor_sales_traffic_and_inventory_by_child_and_date`) | the last 45 days; `groupBy ["date"]`; `countDistinct` of `child_asin`, `sum` of `manufacturing_retail_ordered_revenue_amount` |
 | the sales | the same table | the 30 days; `groupBy ["child_asin", "manufacturing_retail_ordered_revenue_currency"]`; `sum` of `manufacturing_retail_ordered_revenue_amount` and of `manufacturing_retail_ordered_units` |
 | the errors | Vendor Listings | filter `issues_error_count` above 0 or `listing_is_suppressed` true (combinator `or`); `sku`, `vendor_code`, `child_asin`, `issues_error_count`, `listing_is_suppressed`, `issues`. The `issues` column is large: save the file and read it in code. |
@@ -257,6 +269,7 @@ At least one of the four | <n> | <n> | <n> | <amount> | <share>
 No gap | <n> | <n> | <n> | <amount> | <share>
 Sales on ASINs with no listing | - | <n> | <n> | <amount> | <share>
 Revenue on a gap is the sales of the ASINs that have it, not money lost.
+(with media listings: <n> media listings (<product types>) are left out of the title test: the cap does not apply to them)
 (with several listings per ASIN: <n> ASINs have keywords under one vendor code and none under another)
 Item highlight: <n> listings have one; <n> more have a title inside the cap and none.
 
@@ -269,7 +282,8 @@ Filled and hidden by Amazon: backend keywords on <n> listings (<amount>), item h
 With them, <n> ASINs have no keywords Amazon uses: <amount> (<share>).
 
 A+ AND BRAND STORY - the <n> best sellers, <amount>, <share> of the 30-day revenue
-A+ content in <language>: <n> of <n>. Brand Story: <n> of <n>.
+A+ content in <language>: <n> of <n> checked. Brand Story: <n> of <n> checked.
+(with failed lookups: Not checked, the lookup failed: <ASIN> <name> | #<rank> | <amount> | <Amazon's error>)
 No A+ content: <ASIN> <name> | #<rank> | <amount> | <share of the best sellers' revenue>
 Brand | Best sellers | With a Brand Story | Without
 <brand> | <n> | <n> | <n>
@@ -285,8 +299,9 @@ FIX FIRST
   ASIN, brand spelling variants, what the publish records do not show.
 - The 15 best-selling ASINs with their gaps can follow as a second table when the user
   asks for the detail. Cut product names at about 60 characters.
-- The per-listing table goes into a file: vendor code, SKU, ASIN, brand, title and its
-  length, the four gap flags, the error count, the 30-day revenue of the ASIN and the
+- The per-listing table goes into a file: vendor code, SKU, ASIN, brand, product type,
+  title and its length, the four gap flags, the error count, the 30-day revenue of the
+  ASIN and the
   number of listings on that ASIN. The revenue of an ASIN with two listings is on both
   rows: say that the column must not be added up.
 
@@ -321,6 +336,8 @@ products, and the error on the 8 listings.
 - Are the error codes ranked by revenue, with one message pattern each?
 - Was the publish-records Action checked as a read Action before it was started, and
   started once?
+- Is every best seller whose lookup failed shown as not checked, and out of the counts?
+- Are media listings left out of the title test, and counted?
 - Does the answer say which language was tested and what the records do not show?
 - Do the three fixes name the listings to start with?
 
@@ -340,6 +357,8 @@ products, and the error on the 8 listings.
 - Reading "30 days" from today when the table ends three days ago.
 - Taking A+ content in any language for A+ content in the marketplace language.
 - Starting one Action per ASIN.
+- Reporting a best seller as having no A+ content when its lookup failed.
+- Counting a long book, music or video title as a gap. The cap does not apply to media.
 - Merging brand spellings without saying so.
 
 ## Notes
