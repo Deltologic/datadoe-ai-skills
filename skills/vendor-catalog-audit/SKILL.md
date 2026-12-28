@@ -98,8 +98,9 @@ Amazon.
   it is empty. Say how many are over, and how many of those are over 150. The two
   columns can differ: say how many listings are over the cap by `item_name` only.
 - **Media listings are left out of the title test.** The cap does not apply to books,
-  music, video and DVD. Tell them by `amazon_product_type` (for example `ABIS_BOOK`,
-  `ABIS_MUSIC`, `ABIS_VIDEO`, `ABIS_DVD`). A media listing has no title gap, whatever
+  music and video. Tell them by `amazon_product_type`: `ABIS_BOOK`, `ABIS_MUSIC`,
+  `MUSIC_POPULAR`, `MUSIC_CLASSICAL`, `PHYSICAL_MOVIE`, `PHYSICAL_TV_SERIES`, `VIDEO_DVD`
+  and `VIDEO_VHS` are media product types. A media listing has no title gap, whatever
   the length of its title; the other three gaps are tested as usual. Say how many
   listings were left out and name their product types, so the user can see what was
   treated as media. When a product type is unclear, ask or leave it in and say so.
