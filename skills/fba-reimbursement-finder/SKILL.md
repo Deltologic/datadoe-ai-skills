@@ -185,6 +185,12 @@ claim window after the refund.
   not read, or has no FBA return in the period: its refunds are not judged, the result
   names it in `marketplaces_without_returns`, and a note says what to read again. Listing
   them would call every refund there a refund without a return.
+- **A return without a marketplace proves nothing about its marketplace.** Such a row
+  comes with every seller id of the account. A marketplace that no return row carries,
+  and whose orders matched only rows like that, is still judged, because a correct read
+  can hold nothing else. The result names it in `marketplaces_to_confirm` and a note asks
+  to confirm the seller ids the returns were read with: if they were wrong, its list is
+  overstated.
 - The Returns table must reach back to 35 days before the refund. A refund older than
   that is not judged.
 
@@ -538,7 +544,9 @@ Rules for the report:
 - Customer returns: name the marketplaces read, every marketplace in
   `marketplaces_not_verified` as not covered, and every marketplace in
   `marketplaces_without_returns` as not judged, with the number of refunds its note gives.
-  Do not count that marketplace among the ones the check covers.
+  Do not count that marketplace among the ones the check covers. For a marketplace in
+  `marketplaces_to_confirm` give its list and say next to it what the note says: its
+  returns were not seen directly, so the seller ids of the read have to be confirmed.
 - For fulfillment-center rows and customer-return orders: check the Eligible for claim tab
   of the Inventory Defect and Reimbursement portal first. A row that is not there has no
   claim open in Seller Central.

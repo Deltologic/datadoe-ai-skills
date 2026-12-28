@@ -1278,6 +1278,7 @@ def check_customer_returns(run, files, today, store, overrides):
     # belongs to the whole account and comes with every seller id. So the marketplaces seen
     # here say whose returns were read.
     returns_of, seen_returns = set(), set()
+    tied = set()                        # orders with a return row that carries a marketplace
     for row in data["returns"]:
         key = tuple(clean(row.get(c)) for c in REQUIRED["returns"])
         if key in seen_returns:
@@ -1289,6 +1290,8 @@ def check_customer_returns(run, files, today, store, overrides):
         if order and units(row.get("units")) > 0:
             returned[order].append({"sku": clean(row.get("sku")), "asin": clean(row.get("child_asin")),
                                     "units": units(row.get("units"))})
+            if clean(row.get("marketplace_country_code")):
+                tied.add(order)
     reimb = Reimbursements(data["reimbursements_customer_returns"])
     paid = collections.defaultdict(list)
     for payment in reimb.payments("CustomerReturn"):
@@ -1371,9 +1374,16 @@ def check_customer_returns(run, files, today, store, overrides):
     # return. Its returns are in the files when a row carries the marketplace, or when one
     # of its refunded orders has a return row. With one marketplace the seller that was
     # read is its own, and no return at all is a result.
+    named = set(returns_of)             # the marketplaces a return row carries
+    by_tied, by_untied = set(), set()
     for order, lines in by_order.items():
         if order in returned:
-            returns_of.update(line["marketplace"] for line in lines)
+            (by_tied if order in tied else by_untied).update(line["marketplace"] for line in lines)
+    returns_of |= by_tied | by_untied
+    # A return without a marketplace comes with every seller id of the account, so it does
+    # not prove that the marketplace of its order was read. Such a marketplace is still
+    # judged, because a correct read can hold only rows like that. It gets a note.
+    only_untied = sorted(by_untied - by_tied - named) if len(same) > 1 else []
     without_returns = collections.Counter()
     alias_text = {"returned": "a return of SKU %s, another SKU of the same ASIN",
                   "reimbursed": "a reimbursement for SKU %s, another SKU of the same ASIN",
@@ -1494,6 +1504,17 @@ def check_customer_returns(run, files, today, store, overrides):
                                  "they were read that way, the Returns table holds no FBA "
                                  "return there in this period."
                                  % (key, without_returns[key])})
+    for key in only_untied:
+        notes.append({"code": "RETURNS_OF_MARKETPLACE_NOT_CONFIRMED",
+                      "message": "Judged, to confirm: %s. No return row in the files carries "
+                                 "that marketplace; only return(s) without a marketplace matched "
+                                 "its orders. Such a row comes with every seller id of the "
+                                 "account, so it does not show that the returns of %s were "
+                                 "read. Confirm that `returns`, the returns range and "
+                                 "`reimbursements_customer_returns` were read with exactly the "
+                                 "seller ids of marketplaces.same_account. If they were not, "
+                                 "its refunds to check are overstated: read them that way and "
+                                 "run again." % (key, key)})
     if counts["returns_history_too_short"]:
         notes.append({"code": "RETURNS_HISTORY_TOO_SHORT",
                       "message": "The Returns table starts on %s. %d refund(s) are too old for "
@@ -1502,6 +1523,7 @@ def check_customer_returns(run, files, today, store, overrides):
     result = {"status": "ok", "windows": windows, "marketplaces_read": sorted(same),
               "marketplaces_not_verified": not_verified,
               "marketplaces_without_returns": sorted(without_returns),
+              "marketplaces_to_confirm": only_untied,
               "returns_history_first_day": history_first.isoformat(),
               "notes": notes, "counts": dict(sorted(counts.items())), "totals": {}}
     for name, rows in lists.items():
@@ -2771,9 +2793,23 @@ def selftest():
         ca_second = refund("O10", "2026-09-10", amount=-30, currency="CAD", country="CA")
         r = returns(both + [ca_second], [came_back("O2"), came_back("O9", country="")], [],
                     other_returns=False)
-        case("returns a return without a marketplace settles its order and shows its marketplace was read",
+        case("returns a return without a marketplace settles its order and its marketplace is judged",
              sorted(i["order_id"] for i in r["to_check"]) == ["O1", "O10"]
              and r["counts"]["returned"] == 1 and r["marketplaces_without_returns"] == [], str(r))
+        case("returns a marketplace seen only through a return without a marketplace gets a note",
+             r["marketplaces_to_confirm"] == ["CA"]
+             and [n["code"] for n in r["notes"]] == ["RETURNS_OF_MARKETPLACE_NOT_CONFIRMED"], str(r))
+        r = returns(both + [ca_second], [came_back("O2"), came_back("O9", country=""),
+                                         came_back("X1", country="CA")], [], other_returns=False)
+        case("returns no note when a return row carries the marketplace",
+             r["marketplaces_to_confirm"] == [] and not r["notes"]
+             and sorted(i["order_id"] for i in r["to_check"]) == ["O1", "O10"], str(r))
+        r = returns([refund("O1", "2026-09-01"), refund("O2", "2026-09-02")],
+                    [came_back("O2", country="")], [], other_returns=False,
+                    marketplaces={"same_account": ["US"], "not_verified": []})
+        case("returns no note with one marketplace in the run",
+             r["marketplaces_to_confirm"] == [] and not r["notes"]
+             and [i["order_id"] for i in r["to_check"]] == ["O1"], str(r))
         r = returns(both, [came_back("X1", country="CA")], [], other_returns=False)
         case("returns the store itself is not judged without its returns",
              [i["order_id"] for i in r["to_check"]] == ["O9"]
