@@ -59,6 +59,12 @@ imports from a URL also need the DataDoe REST API.
    left out loses the content. Read the current list with
    `AMAZON_APLUS_CONTENT_ASINS_FIND` and send every ASIN that stays plus the new
    ones, never the new ones alone.
+   **Stop when the list is not complete or does not fit.** `AMAZON_APLUS_CONTENT_ASINS_FIND`
+   returns one page. A `nextPageToken` in its result means more ASINs are linked than
+   it shows, and the rest cannot be read: do not run the update, tell the user. One
+   document takes at most 100 ASINs in `AMAZON_APLUS_CONTENT_ASINS_UPDATE`: when the
+   list with the new ASINs is longer, do not run it either. Never split the list of one
+   document over several items or requests: each request replaces the one before.
 4. **Amazon decides what each store shows.** DataDoe submits images for the selected
    store only. Amazon can still show the same image in several European stores, and
    it may keep an existing image. Verify each store after processing (step 9). If a
@@ -156,7 +162,9 @@ The response is HTTP `202` with an import record. Wait 5 seconds, then poll
    values. For A+, run `AMAZON_APLUS_CONTENT_PUBLISH_RECORDS_FIND` for the ASINs and
    `AMAZON_APLUS_CONTENT_FIND` for the documents, and keep the full output. When the
    ASIN links of a document will change, also run `AMAZON_APLUS_CONTENT_ASINS_FIND`
-   for it and keep the full ASIN list. This snapshot is the rollback plan.
+   for it and keep the full ASIN list. Check that result for a `nextPageToken`: with
+   one, the list is incomplete and the ASIN links of that document cannot be changed
+   safely (ground rule 3). This snapshot is the rollback plan.
 4. **Build the change plan** as a table: store, SKU or A+ document, slot or module,
    current value, new file, language. Mark slots that stay unchanged. Ask the user to
    confirm the plan, especially any removal.
@@ -193,15 +201,16 @@ The response is HTTP `202` with an import record. Wait 5 seconds, then poll
    image. Remove `publicImageUrls` from FIND output before you send it. Run
    `AMAZON_APLUS_CONTENT_VALIDATE` and fix every issue.
 8. **Show and ask.** Show the user, per store, the before and after for each slot or
-   module and the preview results. Wait for an explicit OK. Then run the same request
-   with `dryRun: false`:
+   module and the preview results. When the ASIN links of an A+ document change, show
+   its ASIN list before and after as well, with the ASINs added and removed. Wait for
+   an explicit OK. Then run the same request with `dryRun: false`:
    - Listing images: `AMAZON_LISTINGS_UPDATE`.
    - A+: `AMAZON_APLUS_CONTENT_UPDATE` (or `AMAZON_APLUS_CONTENT_ADD` for new
      content), then `AMAZON_APLUS_CONTENT_PUBLISH` to submit it for Amazon approval,
      and `AMAZON_APLUS_CONTENT_ASINS_UPDATE` if the ASIN links change. That request
-     holds the complete list for the document: every ASIN from the snapshot that
-     stays, plus the new ones. Show the user the list before and after, with the
-     ASINs added and removed.
+     holds the complete list for the document, in one item: every ASIN from the
+     snapshot that stays, plus the new ones, 100 at most. With an incomplete snapshot
+     or a longer list, do not run it.
    Poll `actions_get` until the status is final. `COMPLETED` means Amazon accepted
    the request, not that the store shows it yet.
 
@@ -235,6 +244,8 @@ The response is HTTP `202` with an import record. Wait 5 seconds, then poll
 - Does every A+ update keep all modules that should stay?
 - Does every change of A+ ASIN links send the complete list, so that no ASIN loses
   its content by being left out?
+- Was the ASIN list read in full (no `nextPageToken`), does it fit into one request
+  (100 ASINs at most), and did the user see the ASINs added and removed before the OK?
 - Did I run dryRun and the Amazon preview, and get an explicit OK before the write?
 - Did I verify each store separately, including stores I did not change?
 
@@ -248,6 +259,8 @@ The response is HTTP `202` with an import record. Wait 5 seconds, then poll
 - Sending an A+ update with only the changed module, which drops the other modules.
 - Sending only the new ASINs to `AMAZON_APLUS_CONTENT_ASINS_UPDATE`. The list is
   replaced, so the ASINs that were linked before lose the content.
+- Taking the first page of the ASIN list for the whole list, or splitting a list of
+  more than 100 ASINs over two requests. Either way ASINs lose the content.
 - Checking several stores in one catalog request and assuming they match. Check each
   store on its own.
 - Treating `COMPLETED` as "live". Amazon can take hours, and A+ needs approval.
