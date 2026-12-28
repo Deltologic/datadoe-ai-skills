@@ -83,6 +83,11 @@ is sent without an explicit approval of the exact payload.
 - **An ASIN that is not in the file has no stock.** Those lines are rejected in the
   proposal and marked. Give their number, ASINs and units, and ask whether the file is
   complete before a payload rejects any of them.
+- **Is the stock already promised?** A warehouse count still holds the units that were
+  confirmed on earlier purchase orders and have not shipped. Ask whether the file is
+  net of those. From the status table show, per ASIN of the proposal, the units accepted
+  and not yet received on open purchase orders outside this proposal: stock at or below
+  that figure may already be spoken for.
 
 ### 3. The proposal, per line
 
@@ -151,13 +156,29 @@ call is `actions_start` with `type`, `sellerOrVendorId`, `dryRun` and `details`,
    where to change it and stop. The live call sends the payload of the dry run
    unchanged.
 3. **Send only when the user approves that payload in so many words.** Then call
-   `actions_start` again with `dryRun: false` and an `idempotencyKey`, poll `actions_get`
-   until it finishes, and report Amazon's transaction id per purchase order.
-4. **Safe retry:** one new `idempotencyKey` per live call. If the live call times out or
+   `actions_start` again with `dryRun: false` and an `idempotencyKey`, and poll
+   `actions_get` until it finishes. It returns Amazon's transaction id per purchase
+   order.
+4. **A transaction id is a receipt, not a confirmation.** Amazon takes the
+   acknowledgement in, gives the id, and processes it afterwards. It can still fail
+   there. Read every id with the read Action `AMAZON_VENDOR_TRANSACTIONS_GET` (up to 10
+   ids in `transactionIds`) and report Amazon's status per purchase order:
+   - `Success`: Amazon has the answer.
+   - `Failure`: Amazon rejected it. The purchase order is not confirmed: give Amazon's
+     errors.
+   - `Processing`: not decided yet. Read it again. Amazon treats an acknowledgement
+     that is still `Processing`, and has not become `Failure`, 15 minutes after it was
+     sent as processed: say how long ago it was sent, and call it confirmed only then.
+5. **Part of an Action can fail.** When the Action ends as `COMPLETED_WITH_ISSUES`,
+   some purchase orders went to Amazon and others did not. Report the ones that failed
+   apart from the rest, with the error. To send them again, send only those: a new
+   payload, a new dry run, a new approval and a new `idempotencyKey`. Never send the
+   whole request again.
+6. **Safe retry:** one new `idempotencyKey` per live call. If the live call times out or
    returns no answer, send exactly the same request with the same key: DataDoe returns
    the original Action and does not acknowledge twice. A changed proposal always gets a
    new key and a new dry run.
-5. The first live acknowledgement on an account: one purchase order, not five.
+7. The first live acknowledgement on an account: one purchase order, not five.
 
 ### 5. Look back: what Amazon received
 
@@ -212,7 +233,9 @@ purchase order export, by purchase order number.
 - MCP base: `https://mcp.datadoe.com/mcp/v1`
 - **One vendor account per run,** by the exact name the user gives.
 - **The Action** must be on for the organization (Settings > Actions) and the account
-  must not be Read only for a live call. A dry run works either way and says so.
+  must not be Read only for a live call. A dry run works either way and says so. The
+  read Action `AMAZON_VENDOR_TRANSACTIONS_GET` must be on too: without it the outcome of
+  a live call cannot be read.
 - **Export rules:** each `exports_create` call needs `limit` and `outputType`. Look the
   table up with `exports_sources_get` and take `id`, `enabled` and `requiresDatePeriod`.
   An export whose `rowCount` equals its `limit` is cut off: 60 days of purchase orders
@@ -243,7 +266,10 @@ purchase order export, by purchase order number.
 7. Only on an explicit approval of that payload, and only for purchase orders in state
    `New` (a confirmed one only under the rule of section 4): the live call with an
    `idempotencyKey`, then `actions_get` until it finishes.
-8. "Look back" when asked, or after the proposal: the status export, the totals, and the
+8. Read every transaction id with `AMAZON_VENDOR_TRANSACTIONS_GET` and report Amazon's
+   status per purchase order. Report the purchase orders that failed inside the Action
+   apart from the rest.
+9. "Look back" when asked, or after the proposal: the status export, the totals, and the
    four groups.
 
 ## Output format
@@ -260,6 +286,7 @@ PROPOSAL (stock file: <n> ASINs, <units> units)
   <ASIN> <name> | ordered <units> | stock before this line <units> | accept <units>, reject <units>
   ... and <n> more lines not fully accepted, <units> units rejected
 Lines with an ASIN that is not in the stock file: <n> lines, <n> ASINs, <units> units. Is the file complete?
+Already confirmed on other open purchase orders and not received: <n> ASINs of this proposal, <units> units. Is your stock net of these?
 At net cost: <amount> accepted, <amount> rejected. Lines priced by weight, left out: <n>.
 
 ACKNOWLEDGEMENT - DRY RUN
@@ -267,6 +294,11 @@ ACKNOWLEDGEMENT - DRY RUN
 Empty optional fields: <...>. Warnings: <...>
 Reply "send" to send exactly this to Amazon. It replaces the answer Amazon has for these lines.
 (in a rehearsal, instead of the line above: Rehearsal - these purchase orders are already confirmed, nothing is sent.)
+
+ACKNOWLEDGEMENT - SENT (after a live call only)
+<number>: transaction <id> | Amazon: <Success | Failure: <Amazon's errors> | Processing, sent <n> minutes ago>
+Not sent, failed inside the Action: <number> - <error>
+A transaction id is a receipt. A purchase order is confirmed when Amazon's status is Success, or still Processing 15 minutes after it was sent.
 
 LAST 60 DAYS (<first date> to <last date>)
 <n> purchase orders. Ordered <units>, accepted <units> (<share>), rejected <units>, received <units> (<share> of accepted).
@@ -307,6 +339,10 @@ The payload for the third purchase order has two acknowledgements on that line:
 - Was the dry run shown before any live call, and did the user approve that exact
   payload?
 - Did the live call carry a new `idempotencyKey`, and a retry the same one?
+- After a live call: was every transaction id read, and is a purchase order called
+  confirmed only on Amazon's status, never on the id alone?
+- Are the purchase orders that failed inside the Action reported apart, and sent again
+  only on a new dry run and a new approval?
 - Does the answer say that a dry run does not ask Amazon?
 - Is money the quantity in the unit of the order times the cost, never single units
   times the cost?
@@ -327,6 +363,11 @@ The payload for the third purchase order has two acknowledgements on that line:
 - Proposing backorder on a line where Amazon does not allow it.
 - Leaving the fully accepted lines out of the payload.
 - Reading a validated dry run as Amazon's agreement.
+- Reading a transaction id as Amazon's confirmation. Amazon can still reject the
+  acknowledgement after it gave the id.
+- Sending the whole request again when one purchase order of five failed.
+- Promising stock that is already confirmed on an earlier purchase order and has not
+  shipped.
 - Calling open purchase orders inside 14 days of their window a shortage.
 - Taking "closed" from the purchase order table for the look back.
 - Rehearsing on a purchase order that the status table already shows as closed.

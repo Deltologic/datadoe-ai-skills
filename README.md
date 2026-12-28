@@ -143,7 +143,7 @@ npx skills@latest add Deltologic/datadoe-ai-skills --skill ppc-wasted-spend-watc
 
 <img src=".github/readme/write-path.svg" width="100%" alt="How a write skill changes an Amazon account: read live data, find the fix, run a dry run that sends nothing, wait for the user's OK, then apply the change through DataDoe Actions"/>
 
-Three skills change your Amazon Ads account: `ppc-negative-keyword-applier`, `ppc-bid-optimizer-apply` and `ppc-profit-bid-apply`. One skill changes listing images and A+ Content on Amazon: `amazon-listing-media-updater`. One skill changes the unit costs stored in DataDoe, not anything on Amazon: `fifo-lot-cost-updater`. It shows every cost row first and writes only after you reply `apply`. Every other skill only reads.
+Three skills change your Amazon Ads account: `ppc-negative-keyword-applier`, `ppc-bid-optimizer-apply` and `ppc-profit-bid-apply`. One skill changes listing images and A+ Content on Amazon: `amazon-listing-media-updater`. One skill answers a vendor's purchase orders on Amazon: `vendor-po-desk`. It runs a dry run first and sends the acknowledgement only after your OK. One skill changes the unit costs stored in DataDoe, not anything on Amazon: `fifo-lot-cost-updater`. It shows every cost row first and writes only after you reply `apply`. Every other skill only reads.
 
 > [!IMPORTANT]
 > A PPC write skill always runs a `dryRun` first and shows you every change. Nothing reaches Amazon until you approve it in the chat.
@@ -192,7 +192,7 @@ Yes. Skills marked 🔌 MCP or 🔀 Both run in any AI client connected to the [
 
 ### Can a skill change my Amazon account?
 
-Only the three PPC write skills in [Write skills](#amazon-ppc-write-skills-preview-first-then-your-ok), and only after your OK. Each one runs a dry run first and shows every change. `fifo-lot-cost-updater` writes too, but only unit costs stored in DataDoe, after a preview and your OK. All other skills only read.
+Only the three PPC write skills in [Write skills](#amazon-ppc-write-skills-preview-first-then-your-ok), `amazon-listing-media-updater` (listing images and A+ Content) and `vendor-po-desk` (purchase order acknowledgements), and only after your OK. Each one runs a dry run first and shows every change. `fifo-lot-cost-updater` writes too, but only unit costs stored in DataDoe, after a preview and your OK. All other skills only read.
 
 ### Do I need an Amazon SP-API developer account?
 

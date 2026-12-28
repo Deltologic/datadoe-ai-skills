@@ -78,9 +78,11 @@ not read is reported as not run, never as "nothing found".
 
 **Three amounts on every line, and only one is cash.**
 
-- `amount_paid` is the money this payment moved for the line. It is the only one to add
-  up. Over a payment it sums to `payment_amount`.
-- `net_amount_paid` is `amount_paid` plus `terms_discount_taken`, the quick-pay discount.
+- `amount_paid` is the money this payment moved for the line. Over a payment it sums to
+  `payment_amount`.
+- `net_amount_paid` is `amount_paid` plus `terms_discount_taken`, the quick-pay discount:
+  the line before the discount. The bridge adds this one up per row and takes the
+  discount off in a row of its own.
 - `total_amount` is the total of the document. A document can be settled over several
   payments and repeats its total on every line: never add totals up.
 
@@ -131,15 +133,21 @@ original invoice, and the last part of the suffix says what the line is:
 | --- | --- |
 | Goods invoices settled | `net_amount_paid` of the original invoices (including tax, before the discount) |
 | Quick-pay discount | minus `terms_discount_taken` of every line |
-| Contra-COGS | `amount_paid` of the `Contra Cogs` lines |
-| Advertising | `amount_paid` of the `Amazon Marketing Services` lines |
-| Chargebacks | `amount_paid` of the `Chargebacks` lines |
+| Contra-COGS | `net_amount_paid` of the `Contra Cogs` lines |
+| Advertising | `net_amount_paid` of the `Amazon Marketing Services` lines |
+| Chargebacks | `net_amount_paid` of the `Chargebacks` lines |
 | Shortage claims, net of reversals | `net_amount_paid` of the `SC` and `SCR` lines |
 | Price claims | `net_amount_paid` of the `PC` lines |
 | Payments ahead of matching, net | `net_amount_paid` of the `PAM` and `PAMR` lines |
-| Returns | `amount_paid` of the `Distributor returns` lines |
-| Anything else | `amount_paid` of every other line |
+| Returns | `net_amount_paid` of the `Distributor returns` lines |
+| Anything else | `net_amount_paid` of every other line |
 | **Cash paid** | the sum, which must equal the sum of `payment_amount` |
+
+- **Every row but the discount holds `net_amount_paid`,** the amount before the
+  discount, and the discount row takes the discount of every line off once. The rows
+  then equal the cash whatever a line is: an `Inventory` line with an unknown suffix
+  carries a discount too, and with `amount_paid` in its row the discount would come off
+  twice. On a line without a discount the two amounts are the same.
 
 - Give each row in money and as a share of the goods invoices settled.
 - Claims and reversals are one net figure. Next to it give the claims still standing
@@ -206,16 +214,30 @@ ASIN: `accepted_quantity`, `received_quantity`, `receive_status`, `last_receive_
 
 - Compare received with accepted, not with ordered.
 - `purchase_order_status` is one value for the whole purchase order.
+- **Purchase order quantities are in the unit of the order,** often cases. Convert
+  `accepted_quantity` and `received_quantity` to single units before reporting units:
+  the quantity times its unit size when its unit of measure is `Cases`.
+- **`net_cost_amount` is the price of the ordered unit,** of one case on a line in
+  cases. Value a purchase order quantity as the quantity in the unit of the order
+  times `net_cost_amount`, never as single units times it.
+- **The invoice line has no unit column.** Tell its unit from the price before setting
+  its quantities against the purchase order line. `unit_cost_amount` equal to
+  `net_cost_amount`: the invoice counts in the unit of the order. `unit_cost_amount`
+  times the case size equal to `net_cost_amount`: it counts single units. Neither:
+  say that the two cannot be reconciled, and compare nothing on that line.
 
 **Booked under the wrong product.** Read every line of those purchase orders, open or
 closed, and look for lines where Amazon received more than was accepted. Units missing on
 one product and extra units on another product of the same purchase order, at the same
 unit cost (`net_cost_amount`), may be one receipt booked under the wrong ASIN.
 
-- Pair them by unit cost inside a purchase order: the paired units are the smaller of the
-  missing and the extra units at that cost.
-- Give, per purchase order and in total, the paired units, their value including tax,
-  and the share of the short value they cover.
+- Pair them inside a purchase order by `net_cost_amount` and case size: the paired
+  quantity is the smaller of the missing and the extra quantity at that cost, in the
+  unit of the order.
+- Give, per purchase order and in total, the paired units (in single units), their
+  value including tax (the paired quantity in the unit of the order times
+  `net_cost_amount`), and the share of the short value they cover. A pair of 2 cases
+  of 12 is 24 units, not 2.
 - Call it a lead, not a finding: the data shows equal costs and opposite quantities,
   not a booking error.
 
@@ -340,7 +362,7 @@ Say these when they apply, not as a list in every answer.
 | payment lines | Remittance Items (`amazon_remittance_items`) | the same dates; `date`, `unique_payment_id`, `line_number`, `invoice_number`, `invoice_issue_date`, `invoice_type`, `description`, `total_amount`, `currency`, `invoice_amount`, `tax_amount`, `net_amount_paid`, `amount_paid`, `terms_discount_taken` |
 | invoices | Invoices (`amazon_invoices`) | the last 400 days; `invoice_identifier`, `invoice_number`, `invoice_status`, `invoice_type`, `issue_date`, `due_date`, `invoice_amount`, `invoice_amount_currency`, `related_identifiers` |
 | invoice lines | Invoice Items (`amazon_invoice_items`) | the same dates; `invoice_identifier`, `line_item_id`, `asin`, `ean`, `unit_cost_amount`, `quantity`, `tax_rate_codes`, `total_amount`, `total_amount_breakdown`, `matched_quantity`, `quantity_variance`, `related_item_identifiers` |
-| purchase order status | Vendor Purchase Order Status (`amazon_vendor_purchase_orders_status`) | the purchase orders of the short lines, or about six months for question 4; `purchase_order_number`, `item_sequence_number`, `purchase_order_status`, `ship_to_party_id`, `asin`, `net_cost_amount`, `ordered_quantity`, `accepted_quantity`, `received_quantity`, `receive_status`, `last_receive_date` |
+| purchase order status | Vendor Purchase Order Status (`amazon_vendor_purchase_orders_status`) | the purchase orders of the short lines, or about six months for question 4; `purchase_order_number`, `item_sequence_number`, `purchase_order_status`, `ship_to_party_id`, `asin`, `net_cost_amount`, `ordered_quantity`, `ordered_quantity_unit_of_measure`, `ordered_quantity_unit_size`, `accepted_quantity`, `accepted_quantity_unit_of_measure`, `accepted_quantity_unit_size`, `received_quantity`, `received_quantity_unit_of_measure`, `received_quantity_unit_size`, `receive_status`, `last_receive_date` |
 | purchase orders | Vendor Purchase Orders (`amazon_vendor_purchase_orders`) | question 4; `purchase_order_number`, `item_sequence_number`, `purchase_order_date`, `ship_window`, `delivery_window`, `ship_to_party_id`, `asin` |
 | product names | Vendor Listings (`amazon_vendor_listings`) | `child_asin`, `item_name` |
 | Amazon's estimate | Sales, Traffic & Inventory by Month (`amazon_vendor_sales_traffic_and_inventory_by_date_monthly`) | the months of question 3; `date`, `sourcing_retail_shipped_cogs`, `sourcing_retail_net_received_inventory_cost`, `sourcing_retail_contra_cogs_amount` |
@@ -447,6 +469,8 @@ A vendor with 60 payments in the period:
 - Are claims shown net, with the claims still standing next to them, and is no claim
   counted twice?
 - Is "cash really held back" the open claims minus the advances still out?
+- Were purchase order quantities converted from cases before units were reported, and
+  valued in the unit of the order?
 - Do the short lines of each invoice add up to its claim, or does the answer say where
   they do not?
 - Is the trade-terms comparison made over the whole period, and given both as taken and
@@ -467,6 +491,11 @@ A vendor with 60 payments in the period:
 - Forgetting the advances. An open claim with an advance paid is not cash held back.
 - Calling an open claim undisputed. The data does not know.
 - Comparing received units with ordered units. Compare with accepted.
+- Reading a purchase order quantity in cases as single units, or multiplying
+  `net_cost_amount` by single units. A pair of 2 cases of 12 is 24 units at the price
+  of 2 cases.
+- Putting `amount_paid` into a bridge row. The discount then comes off twice on any
+  line that carries one.
 - Comparing deductions with Amazon's estimate month by month.
 - Stating that trade-term deductions include VAT, or that they do not.
 - Matching a chargeback to a purchase order. It carries no purchase order number.
