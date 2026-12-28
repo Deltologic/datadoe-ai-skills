@@ -106,9 +106,11 @@ is sent without an explicit approval of the exact payload.
   of the order: of one case on a line ordered in cases, of one piece on a line ordered
   in eaches. Money is the quantity in the unit of the order times `net_cost_amount`.
   Never multiply the cost by single units: on a line in cases of 12 that counts the
-  price twelve times. `net_cost_unit_of_measure` only tells a price by weight from the
-  rest, and an empty unit is read like `EACH`; leave lines priced by weight out of the
-  money and say how many they are.
+  price twelve times. `net_cost_unit_of_measure` only tells a price by weight (a
+  weight unit such as `KILOGRAMS` or `POUNDS`) from the rest (`EACH`). Leave lines
+  priced by weight out of the money and say how many they are. An empty unit is a row
+  stored before DataDoe kept the unit: read it like `EACH`, and say how many lines
+  that is when there are any.
 
 ### 4. The acknowledgement
 

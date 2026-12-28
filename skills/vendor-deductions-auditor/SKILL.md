@@ -220,6 +220,13 @@ ASIN: `accepted_quantity`, `received_quantity`, `receive_status`, `last_receive_
 - **`net_cost_amount` is the price of the ordered unit,** of one case on a line in
   cases. Value a purchase order quantity as the quantity in the unit of the order
   times `net_cost_amount`, never as single units times it.
+- **Not when the price is by weight.** The status table does not hold the price unit.
+  Before a value or a pair rests on `net_cost_amount`, read `net_cost_unit_of_measure`
+  of the same line (`purchase_order_number`, `item_sequence_number`) in Vendor
+  Purchase Orders. A weight unit such as `KILOGRAMS` or `POUNDS`: the amount is the
+  price of that weight, so leave the line out of the values and the pairs and say how
+  many lines that is. `EACH`, or empty on a row stored before DataDoe kept the unit:
+  go on.
 - **The invoice line has no unit column.** Tell its unit from the price before setting
   its quantities against the purchase order line. `unit_cost_amount` equal to
   `net_cost_amount`: the invoice counts in the unit of the order. `unit_cost_amount`
@@ -363,7 +370,7 @@ Say these when they apply, not as a list in every answer.
 | invoices | Invoices (`amazon_invoices`) | the last 400 days; `invoice_identifier`, `invoice_number`, `invoice_status`, `invoice_type`, `issue_date`, `due_date`, `invoice_amount`, `invoice_amount_currency`, `related_identifiers` |
 | invoice lines | Invoice Items (`amazon_invoice_items`) | the same dates; `invoice_identifier`, `line_item_id`, `asin`, `ean`, `unit_cost_amount`, `quantity`, `tax_rate_codes`, `total_amount`, `total_amount_breakdown`, `matched_quantity`, `quantity_variance`, `related_item_identifiers` |
 | purchase order status | Vendor Purchase Order Status (`amazon_vendor_purchase_orders_status`) | the purchase orders of the short lines, or about six months for question 4; `purchase_order_number`, `item_sequence_number`, `purchase_order_status`, `ship_to_party_id`, `asin`, `net_cost_amount`, `ordered_quantity`, `ordered_quantity_unit_of_measure`, `ordered_quantity_unit_size`, `accepted_quantity`, `accepted_quantity_unit_of_measure`, `accepted_quantity_unit_size`, `received_quantity`, `received_quantity_unit_of_measure`, `received_quantity_unit_size`, `receive_status`, `last_receive_date` |
-| purchase orders | Vendor Purchase Orders (`amazon_vendor_purchase_orders`) | question 4; `purchase_order_number`, `item_sequence_number`, `purchase_order_date`, `ship_window`, `delivery_window`, `ship_to_party_id`, `asin` |
+| purchase orders | Vendor Purchase Orders (`amazon_vendor_purchase_orders`) | question 4, and the purchase orders of the short lines for the price unit; `purchase_order_number`, `item_sequence_number`, `purchase_order_date`, `ship_window`, `delivery_window`, `ship_to_party_id`, `asin`, `net_cost_unit_of_measure` |
 | product names | Vendor Listings (`amazon_vendor_listings`) | `child_asin`, `item_name` |
 | Amazon's estimate | Sales, Traffic & Inventory by Month (`amazon_vendor_sales_traffic_and_inventory_by_date_monthly`) | the months of question 3; `date`, `sourcing_retail_shipped_cogs`, `sourcing_retail_net_received_inventory_cost`, `sourcing_retail_contra_cogs_amount` |
 | advertising invoices | Ads Billing (`amazon_ads_billing`) | the dates of the advertising deductions; `invoice_id`, `date`, `invoice_status`, `invoice_amount_due`, `invoice_tax_amount_due`, `currency_code` |
@@ -470,7 +477,7 @@ A vendor with 60 payments in the period:
   counted twice?
 - Is "cash really held back" the open claims minus the advances still out?
 - Were purchase order quantities converted from cases before units were reported, and
-  valued in the unit of the order?
+  valued in the unit of the order? Were lines priced by weight left out?
 - Do the short lines of each invoice add up to its claim, or does the answer say where
   they do not?
 - Is the trade-terms comparison made over the whole period, and given both as taken and
