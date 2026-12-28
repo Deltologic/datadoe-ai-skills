@@ -66,8 +66,9 @@ Amazon.
 - Days without orders come with an empty currency: add the rows up per ASIN. More than
   one currency: stop and say so.
 - An ASIN with sales and no listing row cannot be tested: give those ASINs their own row
-  in the gap table, with their revenue, so that the rows add up to the total. A listing
-  with no ASIN is counted and left out.
+  in the gap table, with their revenue, so that the rows add up to the total. The row
+  takes every unlisted ASIN whose total is not 0, a negative one too. A listing with no
+  ASIN is counted and left out.
 
 ### 2. Four gaps
 
@@ -80,15 +81,17 @@ Amazon.
 
 - **A gap is judged per ASIN.** Amazon shows one product page per ASIN, whatever the
   number of listings behind it. An ASIN has a gap when every one of its listings has
-  it; a field that is filled under one vendor code counts as filled. Which listing
-  Amazon uses is not in the data, so say how many ASINs have a field filled under one
-  code and empty under another.
+  it: no keywords on any of them, a title over the cap on all of them, fewer than five
+  bullet points on each. A field that is filled on one listing counts as filled. Which
+  listing Amazon uses is not in the data, so say how many ASINs have keywords, or five
+  bullet points, on one listing and not on another.
 - **Per gap, two counts:** the listings that have it (the work list) and the ASINs on
   which no listing fills it. Then, for those ASINs: how many sell, the revenue on them
   and its share of the 30 days. With one listing per ASIN the two counts are the same.
 - Then one row for the ASINs with at least one gap, one for the ASINs with none, and
   one for the ASINs with sales and no listing. These three add up to the total. The
-  four gap rows overlap, because an ASIN can have several gaps.
+  four gap rows overlap, because an ASIN can have several gaps. In the first two of
+  these rows the listings count is the listings that themselves have a gap, or none.
 - **The title.** Amazon's title cap is 75 characters including spaces, for all
   categories except media, enforced from 27 July 2026, and Amazon can rewrite a longer
   title on its own. Measure `listing_name`, the title Amazon shows, and `item_name` when
@@ -117,22 +120,29 @@ Amazon.
   when Amazon acted on it, `enforcements`.
 - Count the listings with at least one issue of severity `ERROR`, and the revenue of
   their ASINs, each ASIN once.
-- **Up to five codes,** ranked by the revenue on their listings, then by the number of
-  listings: Amazon's message, the listings, the revenue on them, and the attributes
-  named most often (up to four). The message is in the language of the marketplace and
-  carries a SKU, an attribute or a price: give one pattern per code, in the user's
-  language. Say how many other codes there are.
+- **Up to five codes,** of the issues with severity `ERROR`, ranked by the revenue on
+  their listings, then by the number of listings: Amazon's message, the listings, the
+  revenue on them, and the attributes named most often (up to four). The message is in
+  the language of the marketplace and carries a SKU, an attribute or a price: give one
+  pattern per code, in the user's language. Say how many other codes there are. A
+  listing can carry several codes, so the code rows overlap.
 - **What Amazon did about it** is in `enforcements.actions` of an issue, as `action`.
   `ATTRIBUTE_SUPPRESSED`: Amazon hides that attribute value. `SEARCH_SUPPRESSED`: the
   product is hidden from search. `LISTING_SUPPRESSED` (also `listing_is_suppressed`) and
-  `CATALOG_ITEM_REMOVED`: the product is not shown. Count the listings for each, and say
-  whether any of them sells. A listing can be suppressed by a warning with no error:
-  the errors export takes the suppressed listings in for that reason.
+  `CATALOG_ITEM_REMOVED`: the product is not shown. Count the listings for each, over
+  the issues of every severity in the errors export, and say how many of them are on
+  ASINs that sell. A listing can be suppressed by a warning with no error: the errors
+  export takes the suppressed listings in for that reason. Listings that carry only
+  warnings are not read, so the number of hidden attributes is a floor: say so.
 - **Filled, and hidden by Amazon.** A listing whose backend keywords or item highlight
   is filled can still have that attribute hidden (`ATTRIBUTE_SUPPRESSED` on
   `generic_keyword` or `title_differentiation`). The gap test counts the field as
-  filled. Count these listings and their revenue next to the errors: the fix is the
-  error, not new text.
+  filled, and the gap table stays as it is. Count these listings and their revenue next
+  to the errors, and give the keyword gap a second time with them added: the ASINs
+  with no keywords Amazon uses. The fix is the error, not new text.
+- When the error that asks for a shorter item name sits on a listing whose own titles
+  are inside the cap, look at the other listing of the same ASIN: its `item_name` can
+  be the long one.
 - A code on many listings that sell nothing is housekeeping: it comes after the codes
   with revenue, whatever its count.
 
@@ -156,6 +166,7 @@ Amazon.
   or no. Then the best sellers with no A+ content, with their revenue and their share
   of the revenue of the 30.
 - **Per brand:** how many of its best sellers have a Brand Story and how many do not.
+  Put spelling variants of one brand into one row here, and say that you did.
   A brand whose products partly have one can link the rest to it. A brand with none on
   its best sellers may need one made first: the test covers the best sellers only.
   The document is the `contentReferenceKey` of the record. When the best sellers of one
@@ -166,10 +177,9 @@ Amazon.
 
 ### 5. What to fix first
 
-- Put the four gaps and the largest error code side by side, by the revenue on them.
-  Name the three to fix first and, for each, where to start: the listings that carry
-  most of that revenue. When the next candidate is within a point of the third, name it
-  too.
+- Put the four gaps and the error codes side by side, by the revenue on them. Name the
+  three to fix first and, for each, where to start: the listings that carry most of
+  that revenue. When the next candidate is within a point of the third, name it too.
 - Add the best sellers with no A+ content when there are any: on a best seller that is
   usually the cheapest fix of all.
 - This is where the skill stops. See "What it does not do" for the write steps.
@@ -194,7 +204,8 @@ Amazon.
   `requiresDatePeriod` and `exportRowLimits` (`exports_source_get` lists the columns when
   a name is rejected). An export whose `rowCount` equals its `limit` is cut off: read
   the rest with `skip`. In a grouped export `columns` holds the groupBy fields and the
-  aliases of the aggregations.
+  aliases of the aggregations. Fetch a file with `exports_raw_url_get` and download it;
+  the listings and the errors files are too large to read inline.
 - **Keep the exports small.** The listings table has long text and two large JSON
   columns. The gap flags come from a grouped export with counts, which leaves the
   keywords, the bullet points and the description out. Never export `attributes`: it is
@@ -227,7 +238,7 @@ Amazon.
 
 ## Output format
 
-Lead with two or three sentences: how many listings have at least one gap, how much of
+Lead with two or three sentences: how many ASINs have at least one gap, how much of
 the revenue sits on them, and the one thing that stands out.
 
 ```
@@ -253,8 +264,9 @@ AMAZON'S ERRORS
 <n> listings with at least one error, <amount> revenue on them (<share>).
 <code> | <message, one pattern> | <n> listings | <amount> | <attributes named most>
 <n> other codes on <n> listings.
-Hidden attributes on <n> listings; <n> hidden from search; <n> suppressed, <n> removed from the catalog; <n> of these sell.
+Hidden attributes on at least <n> listings; <n> hidden from search; <n> suppressed, <n> removed from the catalog; <n> of these listings are on ASINs that sell.
 Filled and hidden by Amazon: backend keywords on <n> listings (<amount>), item highlight on <n> (<amount>).
+With them, <n> ASINs have no keywords Amazon uses: <amount> (<share>).
 
 A+ AND BRAND STORY - the <n> best sellers, <amount>, <share> of the 30-day revenue
 A+ content in <language>: <n> of <n>. Brand Story: <n> of <n>.
@@ -263,7 +275,7 @@ Brand | Best sellers | With a Brand Story | Without
 <brand> | <n> | <n> | <n>
 
 FIX FIRST
-1. <what> - <n> listings, <amount> (<share>). Start with <the listings that carry it>.
+1. <what> - <n> ASINs (<n> listings), <amount> (<share>). Start with <the listings that carry it>.
 2. ...
 3. ...
 ```
@@ -321,7 +333,8 @@ products, and the error on the 8 listings.
 - Adding the four gap rows up, or letting "at least one gap" and "no gap" overlap.
 - Counting a gap per listing on an account with two vendor codes: the revenue of an
   ASIN that has keywords under one code lands on the keyword gap.
-- Counting keywords as present when Amazon hides them.
+- Leaving out the keywords that are filled and hidden by Amazon. They are not in the
+  gap, and they do not work either.
 - Calling the revenue on a gap lost revenue.
 - Ranking error codes by the number of listings.
 - Reading "30 days" from today when the table ends three days ago.
