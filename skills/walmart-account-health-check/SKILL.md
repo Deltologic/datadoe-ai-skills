@@ -197,8 +197,9 @@ read-only: it changes nothing on Walmart.
    - One order can sit in two files, and the second file can change the story. On one
      account the order in the item-not-received file, reported as lost in transit, was
      also in the on-time delivery file with a delivery date: it had arrived late. So
-     read all the files, also those of the clear metrics, and check every order you
-     print against the other files and the delivery defect report (step 8e).
+     when a metric is flagged or close, read all the files, also those of the clear
+     metrics, and check every order you print against the other files and the
+     delivery defect report (step 8e).
    - The file covers 30 days by Walmart's count, not by the order date: on one account
      an order placed more than 30 days before the read was in it. A flag on the 60- or
      90-day window only can have no line in it: say that its orders can be older than
@@ -226,8 +227,9 @@ read-only: it changes nothing on Walmart.
     accounts `walmart_order_items` showed more cancelled WFS units than the report had
     lines. So print three things side by side and add nothing up: the cancelled units
     of the orders by fulfilment type, the lines of the report by fulfilment type and
-    reason, and Walmart's cancellation rate - on a line of its own and with its scope,
-    so that it is not read as a rate of the WFS lines. `Out-Of-Stock` on a
+    reason, and Walmart's cancellation rate, or that Walmart reports none - in the
+    closing sentence, apart from the report's lines and with its scope, so that it is
+    not read as a rate of the WFS lines. `Out-Of-Stock` on a
     WFS-fulfilled order means Walmart's warehouse had no stock: a restock matter, not
     a mark against the account.
 11. **Print Walmart's recommendations as Walmart's.** `recommendations` is a list of
@@ -307,9 +309,10 @@ reported" when they do not. A metric code that is not in the table is printed as
     comma. Keep purchase order numbers and item ids as text.
   - **Empty values come in three shapes.** A null value is an empty field in CSV and
     `null` in JSON. A null JSON column is the text `null`. The two report tables
-    (`walmart_delivery_defects`, `walmart_order_cancellations`) carry the text `null`
-    in an empty field, in both formats. Treat an empty string, a JSON null and the text
-    `null` alike.
+    (`walmart_delivery_defects`, `walmart_order_cancellations`) carry the text `null`,
+    in both formats, in a field that does not apply to the row (a delivery column on a
+    cancellation line), while the placeholder row of an empty report has plain empty
+    fields. Treat an empty string, a JSON null and the text `null` alike.
   - JSON columns (`payload`, `recommendations`, `extra_columns`) arrive as **JSON
     strings**: parse them. An empty list is `[]`. They cannot be filtered on the
     server.
@@ -539,8 +542,8 @@ reported" when they do not. A metric code that is not in the table is printed as
 ## Output format
 
 Leave out a block or a closing line that has nothing to report, but never drop a 0
-inside a line. Write "1 order" and not "1 orders", and print rates with at most two
-decimals.
+inside a line. Write the singular after a count of 1 ("1 order", "1 metric", "1
+customer", "1 order line"), and print rates with at most two decimals.
 
 ```
 Walmart Account Health · {account} · Walmart's figures of {YYYY-MM-DD HH:MM} UTC · read by DataDoe {YYYY-MM-DD HH:MM} UTC
@@ -597,8 +600,8 @@ How to fill the lines:
     there are any. In the data-gap case add " · DATA GAP: {names} not reported".
   - ALL CLEAR: "all {k} metrics Walmart reports are Good on every window reported";
     with one metric, "{name}, the only metric Walmart reports, is Good on its {d}-day
-    window". Add "; close to the standard: {names}" when a metric is close, and "for a
-    WFS-only account" in the WFS-only case.
+    window". Then add ", for a WFS-only account" in the WFS-only case, and after it
+    "; close to the standard: {names}" when a metric is close.
   - DATA GAP: "the {k} metrics Walmart reports are Good, and its summary has no row
     for a seller-fulfilled metric although {s} seller-fulfilled orders exist".
   - NO DATA: "Walmart's summary has no row for this account".
@@ -606,7 +609,8 @@ How to fill the lines:
   for a seller-fulfilled metric although seller-fulfilled orders exist"; or "no order
   in the last 90 days"; or "WFS only: Walmart fulfils every order and reports none of
   the seller-fulfilled metrics for this account". Print the share with one decimal, and
-  leave the bracket out when the seller-fulfilled count is 0.
+  leave the bracket out when the seller-fulfilled count is 0. The "not reported" part
+  is printed in the first case only, where it names the core metrics without a row.
 - **Rate** - the judged rate, in the table and in "Other windows". When
   `seller_accountable_rate` is set and differs from `rate`, print "{judged}%
   seller-accountable ({rate}% overall)" on the worst window.
@@ -641,8 +645,9 @@ How to fill the lines:
   dates after it. The MCA balance only when it is above 0.
 - **Pro Seller** - add the part after the dash only when a metric is flagged.
 - **All clear** - the header, the Notice line if any, Overall, Coverage, Payments, the
-  CLEAR lines and the closing lines that have something to report; the last sentence
-  is always printed. No tables, no drivers, no orders, no recommendations.
+  CLEAR block (its heading and its lines) and the closing lines that have something to
+  report; the last sentence is always printed. No tables, no drivers, no orders, no
+  recommendations.
 - **WFS only** changes the Overall and the Coverage line and nothing else: a flagged
   metric of a WFS-only account gets its full block.
 - **DATA GAP** - Overall and Coverage name the gap; the rows that exist are printed in
@@ -697,25 +702,26 @@ held. A handful of lines, no tables.
 - Did I rank by Walmart's level and then by load, not by impacted orders or GMV?
 - Did I decide "past the standard" and "close" on the rates themselves, not on a
   rounded load?
-- Did I print the weight of one order, and say in the headline when the top flag hangs
-  on one order?
+- Did I print the weight of one order where a row has one, and say in the headline
+  when the top flag hangs on one order?
 - Did I decide the coverage case - seller-fulfilled metrics reported, data gap, no
   orders, WFS only - before the verdict, and print it on the Coverage line?
 - Did I avoid "all clear" when seller-fulfilled orders exist and the summary has no row
   for a seller-fulfilled metric, and when a status is not `ACTIVE`?
 - Did I read the drivers from `payload`, and keep the non-accountable ones out of the
   rate?
-- Did I read every order file, drop the totals lines, and take the counted orders from
-  `impacted_count`?
+- When a metric is flagged or close: did I read every order file, drop the totals
+  lines, and take the counted orders from `impacted_count`?
 - Did I check each printed order against the other files and the defect report, and
   say so when an order reported as not received was delivered?
 - Did I say when a flag sits on a window longer than the 30 days of the order file,
   when a metric has no order file, and when the files hold no line for it?
 - Did I state a pattern only when two or more orders share it?
 - Did I print the cancelled units, the cancellation report and the cancellation rate
-  side by side, the rate on its own line as a rate of the seller-fulfilled orders,
-  without adding them up or calling the report complete?
-- Did I drop the placeholder row of the delivery defect report?
+  side by side - the rate in the closing sentence as a rate of the seller-fulfilled
+  orders, or the note that Walmart reports none - without adding them up or calling
+  the report complete?
+- When the delivery defect report was read: did I drop its placeholder row?
 - Did I print the reserve and hold fields as the statement states them, and hold dates
   without an amount as exactly that?
 - Did I print Walmart's recommendations as Walmart's general advice and add no
