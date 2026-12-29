@@ -106,9 +106,10 @@ read-only: it changes nothing on Walmart.
    load of 8.00 (40 missed, 5 allowed) and an item-not-received rate of 2.2 against `2%
    or below` a load of 1.10 - points alone would not compare the two.
    - Decide every test on the two rates themselves, and print the load rounded half up
-     to two decimals. When the rounding hides the side of a test (a printed 1.00 on a
-     row past the standard, a printed 0.75 on a row under three quarters), print a
-     third decimal.
+     to two decimals. Compute on the figures as written, in decimal arithmetic: 2.25
+     against `2% or below` is 1.125 and prints 1.13, where binary floating point gives
+     1.12. When the rounding hides the side of a test (a printed 1.00 on a row past the
+     standard, a printed 0.75 on a row under three quarters), print a third decimal.
    - A row has no load when its rate or its standard is empty, when the standard
      cannot be parsed, or when the allowed miss rate is 0: print "-" and rank the row
      by its level alone.
@@ -133,7 +134,8 @@ read-only: it changes nothing on Walmart.
      `Urgent` on the response rate. Say so in the headline: a small base turns one
      order into a flag, and the seller should know that before reorganizing
      fulfilment.
-   - A row with an `impacted_count` of 0 has no weight, so neither test can run on it.
+   - A row with an `impacted_count` of 0 has no weight, so neither the one-more-order
+     test nor the hangs-on-one test can run on it; the three-quarters test still does.
      That is not the same as being far from the standard: on a metric with few orders
      a clean window can sit one order away from a flag. The skill does not estimate
      the base from the order counts, because Walmart does not give its denominator.
@@ -147,7 +149,7 @@ read-only: it changes nothing on Walmart.
    period. A `red` trend is printed on a clear metric too: it is Walmart's own early
    sign. The table holds the current state only: the skill computes no trend of its
    own beyond the window reading of rule 2.
-7. **Coverage comes before the verdict: which metrics does Walmart report for this
+7. **Coverage is decided before the verdict: which metrics does Walmart report for this
    account?** On the test account that had them, every metric but negative feedback
    ran on the seller-fulfilled orders alone - a small share of all its orders - while
    the base of negative feedback matched all orders. Walmart's own help says that with
@@ -156,8 +158,8 @@ read-only: it changes nothing on Walmart.
    WFS-fulfilled and the summary held one row: negative feedback. So count the orders
    by `ship_node_type` first (workflow step 4). The **core metrics** are the first
    eight of the table below; the **seller-fulfilled metrics** are the core metrics
-   without negative feedback. Take the first case that fits, in this order, and put it
-   on the Coverage line before any verdict:
+   without negative feedback. Take the first case that fits, in this order. Decide it
+   before the verdict; it is printed on the Coverage line, under the Overall line:
    1. **Seller-fulfilled metrics reported** - the summary has a row for at least one
       seller-fulfilled metric. The normal case. Name a core metric without any row as
       "not reported".
@@ -197,8 +199,10 @@ read-only: it changes nothing on Walmart.
      also in the on-time delivery file with a delivery date: it had arrived late. So
      read all the files, also those of the clear metrics, and check every order you
      print against the other files and the delivery defect report (step 8e).
-   - The file covers 30 days. A flag on the 60- or 90-day window only can have no line
-     in it: say that its orders can be older than the file.
+   - The file covers 30 days by Walmart's count, not by the order date: on one account
+     an order placed more than 30 days before the read was in it. A flag on the 60- or
+     90-day window only can have no line in it: say that its orders can be older than
+     the file.
    - The table starts on the day DataDoe first read it and can be empty. Walmart
      documents no columns for these files, so read the keys you find. Dates in a file
      come in several shapes, with and without a time: print the date part as it is
@@ -215,11 +219,15 @@ read-only: it changes nothing on Walmart.
     both test accounts every line of `walmart_order_cancellations` was a WFS-fulfilled
     order cancelled for `Out-Of-Stock` or `Ship Window Expired`. The cancellation rate
     was 0 on every window on one account and not reported at all on the other, and an
-    order the customer cancelled was not in the report. The report was also short of
-    the orders: on both accounts `walmart_order_items` showed more cancelled WFS units
-    than the report had lines. So print three things side by side and add nothing up:
-    the cancelled units of the orders by fulfilment type, the lines of the report by
-    fulfilment type and reason, and Walmart's cancellation rate. `Out-Of-Stock` on a
+    order the customer cancelled was not in the report. The rate ran on the
+    seller-fulfilled orders (rule 7): its "customer request" driver matched the
+    cancelled units and the count of the seller-fulfilled orders, and no WFS
+    cancellation showed in it. The report was also short of the orders: on both
+    accounts `walmart_order_items` showed more cancelled WFS units than the report had
+    lines. So print three things side by side and add nothing up: the cancelled units
+    of the orders by fulfilment type, the lines of the report by fulfilment type and
+    reason, and Walmart's cancellation rate - on a line of its own and with its scope,
+    so that it is not read as a rate of the WFS lines. `Out-Of-Stock` on a
     WFS-fulfilled order means Walmart's warehouse had no stock: a restock matter, not
     a mark against the account.
 11. **Print Walmart's recommendations as Walmart's.** `recommendations` is a list of
@@ -227,7 +235,8 @@ read-only: it changes nothing on Walmart.
     metric, not on all of them, so collect it across the metric's windows and print
     each title once. Some metrics have none: leave the line out. The titles are general
     advice ("Monitor carrier performance"), not a diagnosis of this account: print
-    them under that name and write no diagnosis of your own as Walmart's.
+    them as Walmart's general advice on the metric and write no diagnosis of your own
+    as Walmart's.
 12. **Payments: print the reserve and hold fields as the statement states them.**
     `walmart_payment_statements` holds the statement of the open settlement cycle, one
     row per day it was read; the latest `date` is the current state.
@@ -324,7 +333,10 @@ reported" when they do not. A metric code that is not in the table is printed as
     - `gmv_loss_value` is Walmart's own figure. It is filled for cancellations, returns
       and item not received and empty for the others.
     - `seller_accountable_trend` can be empty where `seller_accountable_rate` is set
-      (late shipment): fall back to `rate_trend`.
+      (late shipment), while `payload` still holds Walmart's value under a key that
+      starts with `sellerAccountable` and ends with `Trend`
+      (`sellerAccountableRateTrend` seen): take that one, and fall back to `rate_trend`
+      only when `payload` has none.
     - **Drivers** are the reasons behind a rate, each as a rate in points. Read them
       from `payload`: take every key whose name contains `Drivers`. A key whose name
       contains `nonAccountable` (any case) holds what Walmart does not hold against the
@@ -434,9 +446,10 @@ reported" when they do not. A metric code that is not in the table is printed as
    `countDistinct(purchase_order_id)` as `orders`, `min(date)` as `first_order` and
    `sum(quantity_cancelled)` as `cancelled_units`, `columns` = `ship_node_type` and the
    three aliases, JSON, `limit 100`. An empty `cancelled_units` is 0. `first_order` is
-   the first order inside the 90 days: when it is the first day of the window, the
-   orders of that type started before it, so print "since before the window". With the
-   summary of step 3, pick the coverage case of rule 7.
+   the first order inside the 90 days. The Coverage line prints it for the
+   seller-fulfilled orders only: when it is the first day of the window, those orders
+   started before it, so print "since before the window" in place of the date. With
+   the summary of step 3, pick the coverage case of rule 7.
 5. **Classify.** Every row: flagged (rule 1), past the standard (rule 4), close or
    hanging on one order (rule 5). Every metric: flagged, close or clear, its worst
    window, its reading when flagged (rule 2), Walmart's trend on the worst window (rule
@@ -482,10 +495,12 @@ reported" when they do not. A metric code that is not in the table is printed as
      order in the files of the other metrics and in the defect report (`po_num`):
      - found in another file: add "also in the {metric} file" with that line's reason
        or days late, and list the order under "Orders behind more than one metric" -
-       also when the other metric is clear;
+       also when the other metric is clear. `{metric}` is the name to print without
+       "rate" ("the on-time delivery file");
      - an item-not-received order with an actual delivery date in the on-time delivery
        file or in the defect report: add "delivered {date}, {n} days late by Walmart's
-       own file - reported as not received, then delivered";
+       own file - reported as not received, then delivered", and leave the days late
+       out of the "also in" part, so that they are printed once;
      - when on-time delivery is flagged or close, add the late orders that are in the
        defect report and not in its file, marked "from the delivery defect report".
      Then the patterns of rule 9, per metric.
@@ -518,7 +533,8 @@ reported" when they do not. A metric code that is not in the table is printed as
     the `Urgent` ones, then the `Monitor` ones; inside a level by the load of the worst
     window, highest first, and a row without a load last. The order inside a level is
     by load alone: the reading says which flag is recent. Then the close metrics by
-    load, highest first, then the clear ones the same way. Fill the output format.
+    load, highest first, then the clear ones the same way. On equal loads keep the
+    order of the metric table. Fill the output format.
 
 ## Output format
 
@@ -530,38 +546,39 @@ decimals.
 Walmart Account Health · {account} · Walmart's figures of {YYYY-MM-DD HH:MM} UTC · read by DataDoe {YYYY-MM-DD HH:MM} UTC
 Notice: {connection needs reauthorization | first load still running | {table} is switched off: {what the report loses} | Walmart's figures are more than 48 hours old | {metric names}: last read by DataDoe more than 48 hours ago}
 Overall: {seller status {status} · }{payment status {status} · }{URGENT | MONITOR | ALL CLEAR | DATA GAP | NO DATA | {a level this skill does not know}} - {the one-line reason}
-Coverage: orders in the last 90 days: {s} seller-fulfilled{ ({p}% of all, the first on {date} | since before the window)}, {w} WFS-fulfilled{, {o} {other ship_node_type}} · Walmart reports {k} of the 8 core metrics{ · not reported: {metric names}} - {the coverage sentence}
+Coverage: orders in the last 90 days: {s} seller-fulfilled{ ({p}% of all, {the first on {date} | since before the window})}, {w} WFS-fulfilled{, {o} {other ship_node_type}} · Walmart reports {k} of the 8 core metrics{ · not reported: {metric names}} - {the coverage sentence}
 Payments (statement read {date}, last updated by Walmart {date}): seller status {status}, payment status {status} · reserve: {none | ${r} this cycle, ${rt} to date | not stated} · hold amount: {${h}{ for {hold_dates}} | not stated}{ · dates listed without an amount: {hold_dates} - the data does not show whether money is held} · settlement scheduled {date}{ · outstanding MCA balance ${m}}
 
 FLAGGED BY WALMART ({n} metrics)
   Metric     Worst window  Rate     Standard     Walmart's level  Load    Trend     Counted
   {name}     {d} days      {rate}%  {standard}   {level}          {load}  {trend}   {n} {orders | customers} impacted · one {order | customer} = {w} points of the rate{ · this flag hangs on one {order | customer}}{ · GMV loss ${g} (Walmart's figure)}
     Other windows: {d} days {rate}% {level}{ (close)} · {d} days not reported · ... | Other windows: none reported
-    Reading: {recent - flagged on the {d}-day window | older - flagged on the {d}-day window, Good on the shorter ones reported | no shorter window reported}
+    Reading: {recent - flagged on {windows} | older - flagged on {windows}, Good on the shorter ones reported | no shorter window reported - flagged on {windows}}
     {Walmart's level is {level} although the figures are {past | inside} the standard: Walmart's level stands.}
     Seller-accountable drivers: {driver} {x} points · ...
     Not held against you: {driver} {x} points · ...
-    Orders in Walmart's file (30 days, read {date}): {n}
-      {sales order} (PO {purchase order}) · ordered {date} · {reason | {n} days late} · {sku} ({product}) · ship node {name} · {carrier} · {shipping speed} · {state}{ · also in the {metric} file: {reason | {n} days late}}{ · delivered {date}, {n} days late by Walmart's own file - reported as not received, then delivered}{ · from the delivery defect report}{ · claim {number}: {status}, ${amount}}
+    Orders in Walmart's 30-day file (read {date}): {n}
+      {sales order} (PO {purchase order}) · ordered {date} · {reason | {n} days late} · {sku} ({product}) · ship node {name} · {carrier} · {shipping speed} · {state}{ · also in the {metric} file{: {reason | {n} days late}}}{ · delivered {date}, {n} days late by Walmart's own file - reported as not received, then delivered}{ · from the delivery defect report}{ · claim {number}: {status}, ${amount}}
       In common: {value} on {k} of {n} orders{ · ...} | one order, no pattern | no value shared by two or more orders
     {Orders: Walmart gives no order list for this metric. | Orders: no lines for this metric in the order files DataDoe holds. | Orders: DataDoe holds no line of Walmart's order files for this account.}
     {The order file covers 30 days, so the orders behind this flag can be older than the file.}
-    Walmart recommends: {title} ({link}) · ...
+    Walmart's general advice on this metric: {title} ({link}) · ...
 
 CLOSE TO THE STANDARD ({n} metrics; Walmart's level is Good)
   {name}     {d} days      {rate}%  {standard}   Good             {load}  {trend}   {n} {orders | customers} impacted{ · one {order | customer} = {w} points of the rate} · {one more would put it past the standard}{ · }{three quarters or more of what Walmart allows is used}
     {the same lines as above, without Reading}
 
 CLEAR ({n} metrics)
-  {name}: Good on all {n} windows reported{ ({d}-day not reported)} · highest load {x} on {d} days: {rate}% against {standard}, {n} impacted{ · Walmart's trend on the {d}-day window: worse, rate {up | down}}
-  {name}: Good on all {n} windows reported · {rate}% on every window against {standard}
-  {name}: Good on the {d}-day window, the only one Walmart reports · {rate}% against {standard}, {n} impacted
+  {name}: Good on all {n} windows reported{ ({d}-day not reported)} · highest load {x} on {d} days: {rate}% against {standard}, {n} {orders | customers} impacted{ · Walmart's trend on the {d}-day window: worse, rate {up | down}}
+  {name}: Good on all {n} windows reported{ ({d}-day not reported)} · {rate}% on every window against {standard}
+  {name}: Good on the {d}-day window, the only one Walmart reports · {rate}% against {standard}, {n} {orders | customers} impacted
 
 Orders behind more than one metric: {sales order} - {metric 1} ({reason}) and {metric 2} ({reason})
 Cancelled units on the orders of the last 90 days: {u} on WFS-fulfilled orders, {v} on seller-fulfilled orders.
-Walmart's cancellation report, WFS-fulfilled: {n} order lines, cancelled between {date} and {date} - {reason}: {k}, ... · items with two or more lines: {item id}{ ({sku})} ({k}), ...{ · Out-Of-Stock here means Walmart's warehouse had no stock: a restock matter.} The report is not the full list of cancellations. {Your cancellation rate: {rate}% on the {d}-day window. | Walmart reports no cancellation rate for this account.}
+Walmart's cancellation report, WFS-fulfilled: {n} order lines, cancelled between {date} and {date} - {reason}: {k}, ... · items with two or more lines: {item id}{ ({sku})} ({k}), ...{ · Out-Of-Stock here means Walmart's warehouse had no stock: a restock matter.}
 Walmart's cancellation report, seller-fulfilled: {n} order lines, cancelled between {date} and {date} - {reason}: {k}, ...
 Walmart's cancellation report, fulfilment unknown: {n} order lines - {reason}: {k}, ...
+The report is not the full list of cancellations. {Walmart's cancellation rate is a separate figure, measured on the orders you fulfil yourself: {rate}% on the {d}-day window. | Walmart reports no cancellation rate for this account.}
 Shipment protection claims: {n} ({status}: {k}, ...)
 Pro Seller: current tier {tier}, eligible tier {tier}{ - measured on other orders and windows; it does not offset a flag above}.
 What Walmart can do when a standard is missed is in its seller performance policy; whether it has opened an action on this account is in Seller Center > Performance, not in this data.
@@ -593,24 +610,31 @@ How to fill the lines:
 - **Rate** - the judged rate, in the table and in "Other windows". When
   `seller_accountable_rate` is set and differs from `rate`, print "{judged}%
   seller-accountable ({rate}% overall)" on the worst window.
+- **Reading** - `{windows}` names every flagged window of the metric, shortest first:
+  "the 60-day window", "the 60- and 90-day windows".
 - **Trend** - `neutral`: "no change". `red_*`: "worse, rate {up | down}". `green_*`:
-  "better, rate {up | down}". Any other value: as Walmart writes it. Use
-  `seller_accountable_trend` when the judged rate is the seller-accountable one and the
-  trend is not empty, otherwise `rate_trend`.
-- **Counted** - "customers" or "orders" by the metric table; for a code outside the
-  first eight, "{n} impacted". The weight and the "hangs on one" part only when
-  `impacted_count` is 1 or more.
-- **Drivers** - only the ones above 0. Leave a drivers line out when nothing is above
-  0.
+  "better, rate {up | down}". Any other value: as Walmart writes it. When the judged
+  rate is the seller-accountable one, use `seller_accountable_trend`, then the
+  `payload` key named in the Configuration section, then `rate_trend`; for every other
+  row, `rate_trend`.
+- **Counted** - "customers" or "orders" by the metric table, on every line that prints
+  a count; for a code outside the first eight, "{n} impacted". The weight and the
+  "hangs on one" part only when `impacted_count` is 1 or more.
+- **Drivers** - the drivers of the worst window, highest first, and only the ones above
+  0. Leave a drivers line out when nothing is above 0.
 - **Orders** - `{n}` is the number of distinct purchase orders. The sales order, the
   order date, the reason and the dates come from the file; SKU, product, ship node,
   carrier, shipping speed and state from `walmart_order_items`, or from the file when
   the order has no row there. Cut a product name at 60 characters. Leave out a part
   that neither source gives.
-- **CLEAR** - one line per metric: the first form when any window has a load above 0,
-  the second when every load is 0, the third when the metric has one window. Add
-  "judged on the seller-accountable rate; overall rate {r}%" when the two rates differ
-  on the window printed, and Walmart's trend for every window whose trend is `red`.
+- **CLEAR** - one line per metric: the third form when the metric has one window;
+  otherwise the first when any window has a load above 0 and the second when every
+  load is 0. Add "judged on the seller-accountable rate; overall rate {r}%" when the
+  two rates differ on the window printed, and Walmart's trend for every window whose
+  trend is `red`.
+- **Cancellations** - the closing sentence ("The report is not the full list ...") only
+  when the report has lines. `{d}` is the worst window of the cancellation rate (rule
+  2).
 - **Payments** - reserve "none" when both reserve fields are 0 and "not stated" when
   both are empty; hold amount "not stated" when it is empty or 0. The dates part only
   when `hold_dates` is filled and no hold amount is stated; with an amount, print the
@@ -649,9 +673,10 @@ metrics are `Good` with loads under 0.50. The payment statement shows seller and
 status `ACTIVE`, no reserve, no hold amount and no hold dates. The orders show 60
 cancelled units on WFS-fulfilled orders; Walmart's cancellation report lists 22 lines,
 all WFS-fulfilled and `Out-Of-Stock`, 9 of them on two items, and the cancellation rate
-is 0: the report prints the three figures side by side and calls the out-of-stock lines
-a restock matter. The headline reads "URGENT - seller response rate 66.67% on the 60-day
-window against 95% or above, on 1 customer (older), plus 1 other flagged metric".
+is 0: the report prints the three figures side by side, calls the out-of-stock lines a
+restock matter and says that the rate is measured on the seller-fulfilled orders. The
+headline reads "URGENT - seller response rate 66.67% on the 60-day window against 95%
+or above, on 1 customer (older), plus 1 other flagged metric".
 
 A second seller ships everything through WFS. Walmart's summary holds one row, negative
 feedback, `Good` at 0.9% against `2% or below`. The report says: negative feedback
@@ -666,7 +691,7 @@ held. A handful of lines, no tables.
   own?
 - Did I read rates as percentages, not fractions?
 - Did I judge each metric on `seller_accountable_rate` where it is set, and print the
-  overall rate next to it?
+  overall rate next to it where the two differ?
 - Did I report each metric by its worst window, show the other windows, and print a
   missing window as "not reported", not as 0?
 - Did I rank by Walmart's level and then by load, not by impacted orders or GMV?
@@ -674,8 +699,8 @@ held. A handful of lines, no tables.
   rounded load?
 - Did I print the weight of one order, and say in the headline when the top flag hangs
   on one order?
-- Did I put the coverage case - seller-fulfilled metrics reported, data gap, no orders,
-  WFS only - before the verdict?
+- Did I decide the coverage case - seller-fulfilled metrics reported, data gap, no
+  orders, WFS only - before the verdict, and print it on the Coverage line?
 - Did I avoid "all clear" when seller-fulfilled orders exist and the summary has no row
   for a seller-fulfilled metric, and when a status is not `ACTIVE`?
 - Did I read the drivers from `payload`, and keep the non-accountable ones out of the
@@ -688,7 +713,8 @@ held. A handful of lines, no tables.
   when a metric has no order file, and when the files hold no line for it?
 - Did I state a pattern only when two or more orders share it?
 - Did I print the cancelled units, the cancellation report and the cancellation rate
-  side by side, without adding them up or calling the report complete?
+  side by side, the rate on its own line as a rate of the seller-fulfilled orders,
+  without adding them up or calling the report complete?
 - Did I drop the placeholder row of the delivery defect report?
 - Did I print the reserve and hold fields as the statement states them, and hold dates
   without an amount as exactly that?
@@ -727,6 +753,10 @@ held. A handful of lines, no tables.
 - Reading the `Order Line #` of a file as `line_item_number`.
 - Reading the cancellation report as the cancellation rate, or as the full list of
   cancelled orders.
+- Printing the cancellation rate next to the WFS lines of the report with no scope, as
+  if it were a rate of those lines.
+- Rounding a load in binary floating point: a load that ends on a half then prints one
+  hundredth low.
 - Calling every WFS cancellation a stock matter - that holds for `Out-Of-Stock`.
 - Parsing the placeholder row of an empty delivery defect report as a late order.
 - Writing "payments on hold" from `hold_dates` alone, "no hold" when there is no
