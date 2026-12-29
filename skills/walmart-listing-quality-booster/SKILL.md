@@ -146,7 +146,9 @@ An issue text can be present with nothing to do: an offer with dozens of ratings
   `outputType`. In an aggregated export `columns` holds the groupBy fields and the
   aliases of the aggregations; for a one-row result use JSON and `limit 1`. Look each
   table up with `exports_sources_get` (`exports_source_get` lists the columns when a
-  name is rejected).
+  name is rejected). An export can come back `PENDING`: poll `exports_get` until it is
+  `COMPLETED`, do not resend. Read a one-row result with `exports_raw_download` and a
+  row export with `exports_raw_url_get`, into a file.
 - Data sources (resolve each by table name with `exports_sources_get`):
   - `walmart_listing_quality_report` - the core source. One row per offer and snapshot
     day (`date`; `requiresDatePeriod: true`). Scores: `listing_quality_score`,
@@ -227,20 +229,22 @@ An issue text can be present with nothing to do: an offer with dozens of ratings
 
 1. `sellers_and_vendors_list` -> pick the Walmart seller (`accountType =
    WALMART_SELLER`). No Walmart account: say so and stop - this skill does not run on an
-   Amazon account. `needsReauthorization: true` on `walmartSellerConnection` means the
-   data stopped updating: say it before any number.
+   Amazon account. Several Walmart sellers: ask which one; the report covers one seller.
+   `needsReauthorization: true` on `walmartSellerConnection` means the data stopped
+   updating: say it before any number.
 2. `exports_sources_get` -> resolve the tables above by table name and check `enabled`.
 3. **Find the snapshot.** `exports_create` on `walmart_listing_quality_report`, `from` =
-   30 days ago, `to` = today, aggregations `max(date)`, `min(date)`,
-   `countDistinct(date)`, no `groupBy`, the three aliases as `columns`, JSON, `limit 1`.
-   Use `max(date)` as the snapshot day and print its age. Older than 3 days: lead with
+   30 days ago, `to` = today, aggregations `max(date)` as `last_day`, `min(date)` as
+   `first_day` and `countDistinct(date)` as `snapshot_days`, no `groupBy`, the three
+   aliases as `columns`, JSON, `limit 1`. Use `last_day` as the snapshot day and print
+   its age. Older than 3 days: lead with
    "snapshot is {n} days old". No rows: the report has not been read yet for this
    account - say so and stop.
-4. **Account line.** `exports_create` on `walmart_listing_quality_score` (no dates), all
-   score columns, JSON, `limit 1`.
+4. **Account line.** `exports_create` on `walmart_listing_quality_score` (no dates), the
+   nine columns listed in Configuration, JSON, `limit 1`.
 5. **Pull the snapshot.** `exports_create` on `walmart_listing_quality_report`, `from` =
-   `to` = the snapshot day, CSV, `limit 5000`, `orderByColumn sku`, the score, money,
-   price, rating and status columns from Configuration plus `extra_columns`. Parse
+   `to` = the snapshot day, CSV, `limit 5000`, `orderByColumn sku`, every column listed
+   for this table in Configuration plus `extra_columns`. Parse
    `extra_columns` per row. One row per offer: if a SKU appears twice, keep the row with
    the later `score_update_timestamp` and say how many were dropped.
 6. **Split** every offer into live / not live (framework rule 1). For not-live offers
@@ -248,7 +252,10 @@ An issue text can be present with nothing to do: an offer with dozens of ratings
    `publish_instock_suggested_action`) and read the last seven days: 0 to 6 in
    `days_published_last_7days` points at an unpublished item; 7 published days with 0
    in `days_instock_last_7days` at an offer out of stock all week; 7 published days
-   with 1 to 6 in-stock days at one that ran out during the week.
+   with 1 to 6 in-stock days at one that ran out during the week. In the header the
+   first reading counts as unpublished and the other two as out of stock. An item that
+   has been unpublished for longer is not in the report at all: on one account the
+   report held exactly the published offers of the catalog.
 7. **Live offers.** Rank by `gmv_30_days_value`, then `pageviews_30_days`. For each,
    apply the needs-work table and order the parts that need work by points missing
    times weight (rule 3). Compute the price gap as (`walmart_price_value` +
@@ -275,32 +282,51 @@ An issue text can be present with nothing to do: an offer with dozens of ratings
    which set the counts cover.
 9. **Stock check** (when any offer has `wfs_flag = TRUE`). `exports_create` on
    `walmart_wfs_inventory`, columns `sku`, `available_units`, `inbound_units`,
-   `stock_status`, `days_of_supply`, `out_of_stock_date`. A live offer whose
-   `stock_status` is `At Risk` or `Out of Stock`, or whose `available_units` is 0, gets
-   a stock warning with its units left and its 30-day GMV. The report snapshot can be
-   older than the stock read: an offer can still read in stock in the snapshot while
-   WFS already shows no units. A not-live offer with `inbound_units` above 0 reads
-   "restock inbound: {n} units", not "restock".
+   `stock_status`, `days_of_supply`, `out_of_stock_date`, CSV, `limit 5000`. For a live
+   offer:
+   - `stock_status` `At Risk` with units left: a stock warning with the units and the
+     30-day GMV.
+   - 0 units, an `out_of_stock_date` more than 7 days before the snapshot day, and
+     `days_instock_last_7days` = 7 in the snapshot: no warning. Walmart counts the offer
+     in stock without WFS units - on one account two such offers kept selling for weeks
+     after WFS ran out. Print "WFS empty since {date}, still in stock on Walmart".
+   - 0 units otherwise: a stock warning, "WFS shows no units". The report snapshot can
+     be older than the stock read, so an offer can still read in stock in the snapshot
+     while WFS already shows no units.
+
+   For a not-live offer the Stock column reads "{u} units at WFS" when `available_units`
+   is above 0 (one offer read out of stock in the report with a unit at WFS), otherwise
+   "inbound: {n} units" when `inbound_units` is above 0, otherwise 0.
 10. **Not-live offers.** Two exports on `walmart_item_performance`, `from` = 180 days
     ago, `to` = yesterday, `groupBy [sku]`, CSV, `limit 5000`:
-    - without a filter: `sum(gmv_value)` - the offer's net sales, after the refunds and
-      cancellations booked in the window;
-    - with the filter `gmv_value > 0`: `max(date)` - the last day with a sale. Without
-      the filter the latest row can be a refund, a cancellation or a day with no sale.
+    - without a filter: `sum(gmv_value)` as `net_180d` - the offer's net sales, after
+      the refunds and cancellations booked in the window;
+    - with the filter `gmv_value > 0`: `max(date)` as `last_sale` - the last day with a
+      sale. Without the filter the latest row can be a refund, a cancellation or a day
+      with no sale.
 
     Do not take the sales from the filtered export: a day's row is already net, so the
     filter drops every day on which refunds outweighed sales and overstates what the
     offer sold. Join both on `sku` and group the not-live offers (rule 1):
     - **Just went dark** = `gmv_30_days_value` above 0 in the snapshot. Rank by it.
-      These come first.
+      These come first. That column is Walmart's own figure, not the net sales of those
+      days in `walmart_item_performance`: one offer showed a three-figure amount there
+      while its sales and cancellations of the same days netted to zero. Print it as
+      Walmart's figure and do not set it against the 180-day net sales.
     - **Sold earlier** = not in the first group, with a row in the filtered export. List
       them by 180-day net sales with the last sale date. Net sales of 0 or below mean
       everything the offer sold came back: keep the figure and list the offer last.
-    - **Never sold** = no row in the filtered export: report the count once, with their
-      common status when there is one (on one account nearly all of them were
+    - **Never sold** = in neither group above: report the count once, with their common
+      WFS `stock_status` when there is one (on one account nearly all of them were
       `New To WFS` with 0 units - set up but never launched). Name the never-sold offers
       that have `inbound_units` above 0: they are being launched, and their content is
       worth fixing before the stock lands.
+
+    A SKU with a row in the filtered export and no row in the snapshot is not in
+    Walmart's report (step 6). Do not drop it: on one account such a SKU had sold more
+    in the window than any not-live offer of the report. List these SKUs in one line,
+    "Not in Walmart's report", highest net sales first, each with its net sales and
+    last sale date. They are most likely unpublished and have no score to fix.
 11. **Trend** (when step 3 found more than one snapshot day). Pull `sku`,
     `listing_quality_score` and the five part scores for the earliest snapshot day in
     the 30-day window. Report the average then and now, and the offers whose score
@@ -355,7 +381,7 @@ on the offer; do not invent others.
 
 ```
 Walmart Listing Quality - {account} - snapshot {date} ({n} days old) · attribute detail read {date2}
-Account score {S}/100 · content {c} · ratings and reviews {r} · price {p | not scored} · shipping {sh} · transactability {t}
+Account score {S}/100 · content {c} · ratings and reviews {r} · price {p | no account score} · shipping {sh} · transactability {t}
 {N} offers: {L} can sell today (score {min}-{max}) · {D} cannot ({d1} out of stock, {d2} unpublished): {k} sold in the last 30 days, {s} sold earlier, {z} never sold
 Reading: {what drags the account score, with the offer counts behind it}
 
@@ -365,6 +391,8 @@ LIVE OFFERS - ranked by 30-day GMV
   {sku}    {name}           {s}    ${g}     {v}        {c}%   reviews {rs} (HIGH)            {ratings_issue} -> {ratings_suggested_action}
   {sku}    {name}           {s}    ${g}     {v}        {c}%   content {cs} (LOW)             {attribute} {score}: {code}
   Stock warning: {sku} has {u} units left (WFS status "{stock_status}") - ${g}/30d stops when it runs out
+  Stock warning: {sku} - WFS shows no units (WFS status "{stock_status}") while the snapshot reads in stock - ${g}/30d at risk
+  WFS empty since {date}, still in stock on Walmart: {sku} - no warning
 
 FIXES PER OFFER (top {K} live offers)
   {sku} - {name} ({product_type})
@@ -380,18 +408,22 @@ FIXES PER OFFER (top {K} live offers)
 CANNOT SELL TODAY ({D} offers)
   Just went dark (sold in the last 30 days) - sales being lost now:
   SKU      Product          GMV/30d   Last sale   Stock                      Walmart's issue -> action
-  {sku}    {name}           ${g}      {date}      {inbound: {n} units | 0}   {published_instock_issue} -> {publish_instock_suggested_action}
+  {sku}    {name}           ${g}      {date}      {{u} units at WFS | inbound: {n} units | 0}   {published_instock_issue} -> {publish_instock_suggested_action}
   Sold earlier (in the last 180 days, not in the last 30) - sales net of refunds and cancellations:
   SKU      Product          Net/180d  Last sale   Stock                      Walmart's action
-  {sku}    {name}           ${g}      {date}      {inbound: {n} units | 0}   {publish_instock_suggested_action}
-  Never sold: {z} offers ({common status}) - they lower the account score and put no sales at risk. Launch them or retire them.
+  {sku}    {name}           ${g}      {date}      {{u} units at WFS | inbound: {n} units | 0}   {publish_instock_suggested_action}
+  Never sold: {z} offers ({common WFS status}) - they lower the account score and put no sales at risk. Launch them or retire them.
   Launching: {sku} has {n} units inbound - fix its content before the stock lands.
+  Not in Walmart's report ({n} SKUs with sales in the last 180 days, likely unpublished - check their status): {sku} ${g} net, last sale {date} · {sku} ${g} net, last sale {date}
 
 ACROSS THE CATALOG (one pattern, many offers; counted over {all {N} offers | the top {K} live offers})
   {code} on {attribute}: {n} of {m} offers - {Walmart's message; the most common wording when it differs between offers}
 
 TREND since {first snapshot}: account average {a1} -> {a2} · moved 5+ points: {sku} {s1} -> {s2} ({part})
 ```
+
+A group with no offers prints its heading and "none". The stock lines, the Launching line
+and the "Not in Walmart's report" line appear only when there is something to print.
 
 ## Worked example (illustrative)
 
@@ -448,7 +480,10 @@ launch or retire.
   about facts that differ between attributes?
 - Did I sum `gmv_value` of `walmart_item_performance` without a filter, and take the
   last sale date from the export filtered to `gmv_value > 0`?
-- Did I warn about a live offer that WFS shows with no units?
+- Did I warn about a live offer that WFS shows with no units, unless WFS has been empty
+  for more than a week while Walmart still reads the offer in stock?
+- Did I list the SKUs that sold in the last 180 days and are missing from Walmart's
+  report, instead of dropping them in the join?
 - Did I avoid any estimate of sales gained from a higher score?
 
 ## Common mistakes
@@ -478,6 +513,12 @@ launch or retire.
 - Summing sales from rows filtered to `gmv_value > 0`. A day's row is already net of its
   refunds and cancellations, so the filter drops the days on which refunds outweighed
   sales and overstates what the offer sold.
+- Dropping a SKU with sales because it has no row in the snapshot - the report leaves
+  out unpublished items.
+- Setting `gmv_30_days_value` against the net sales of `walmart_item_performance` - the
+  two are on different bases.
+- Writing "stops when it runs out" for an offer whose WFS stock ran out weeks ago and
+  that still sells.
 - Treating a missing snapshot day as a data failure, or comparing with "yesterday" when
   the last snapshot is three days older.
 - Listing dozens of never-launched offers one by one above the few that sell.
