@@ -140,8 +140,8 @@ Walmart's text.
     about two minutes): poll `exports_get`, do not resend. Read a finished export with
     `exports_raw_download` (inline) or `exports_raw_url_get` (a link, valid for five
     minutes) and parse it from a file.
-  - An export with 0 rows is an empty file with no header line: take the row count from
-    `rowCount`, not from the file.
+  - An export with 0 rows is an empty file with no header line (CSV) or `[]` (JSON):
+    take the row count from `rowCount`, not from the file.
   - Read columns by header name, never by position: a row export starts with account
     columns you did not ask for, and the columns come in the table's order. Keep `sku`,
     `gtin` and `item_id` as text (a GTIN starts with zeros). A count in a JSON export
@@ -227,8 +227,9 @@ Walmart's text.
    Amazon account. Several Walmart sellers: ask which one; the report covers one seller.
    On `walmartSellerConnection`, `needsReauthorization: true` means the data stopped
    updating and an `initialLoadStage` other than `COMPLETE` means the first load is
-   still running: say either before any number. A `rowCount` of 0 or null on a Walmart
-   account is normal and says nothing about its data.
+   still running: say either before any number. `COMPLETE` there does not cover the
+   sales history: step 7a checks that table by itself. A `rowCount` of 0 or null on a
+   Walmart account is normal and says nothing about its data.
 2. `exports_sources_get` -> resolve the seven tables above, one call per table name.
    Each call returns several candidates: take the one whose `tableName` equals the name
    and read `enabled` and `accessAllowed` on that one.
@@ -237,7 +238,8 @@ Walmart's text.
    as `offers` and `max(dt_updated)` as `read_at`, `columns` = the three fields and the
    two aliases, JSON, `limit 100`. From it: all offers {N}; published {P}; unpublished
    {U} = {N} minus {P}, split by `lifecycle_status`; published and out of stock {O};
-   and the time of the read. A read older than two days: lead with it.
+   and the time of the read (the latest `read_at`). A read older than two days: lead
+   with it.
 4. **Pull the unpublished rows** (skip when {U} is 0). `exports_create` on
    `walmart_listings`, filter `published_status != PUBLISHED`, columns `sku`, `gtin`,
    `product_name`, `published_status`, `lifecycle_status`, `availability`,
@@ -276,8 +278,8 @@ Walmart's text.
      aliases, JSON, `limit 1`. The window the report prints runs from `first_day` to
      `last_day`.
    - **7b. Sales per SKU.** Two exports on `walmart_item_performance`, same `from` and
-     `to`, `groupBy [sku]`, CSV, `limit 5000`, `orderByColumn sku`, no SKU filter (page
-     with `skip` above 5,000):
+     `to`, `groupBy [sku]`, CSV, `limit 5000`, `orderByColumn sku`, no SKU filter (a
+     `rowCount` equal to the limit means there are more rows: page with `skip`):
      - without a `gmv_value` filter: `sum(gmv_value)` as `gmv_window`, `columns` = `sku`
        and the alias - the net sales of the window;
      - with the filter `gmv_value > 0`: `max(date)` as `last_sale`, `min(date)` as
@@ -293,9 +295,11 @@ Walmart's text.
      stay in: they are the refunds and cancellations. Per SKU: the **run rate** is the
      sum of `gmv_value` over the 30 calendar days up to its last sale - from `last_sale`
      minus 29 days up to and including `last_sale`, whether or not each of those days
-     had a sale. Keep the units of the same rows and `gmv_window` from 7b. More than 50
-     such SKUs: do this for the 50 with the highest `gmv_window` and list the rest by
-     `gmv_window`, without a run rate.
+     had a sale. When that window starts before `first_day` (7a), the history covers
+     only part of it: print the run rate as "${rr} over {d} days", with the days from
+     `first_day` to `last_sale`. Keep the units of the same rows and `gmv_window` from
+     7b. More than 50 such SKUs: do this for the 50 with the highest `gmv_window` and
+     list the rest after them by `gmv_window`, with `-` for the run rate.
 8. **WFS stock behind unpublished items.** Two exports:
    - `walmart_wfs_unpublished_recommendations`, all rows, the columns from
      Configuration, CSV, `limit 5000`.
@@ -319,18 +323,24 @@ Walmart's text.
    unpublished ({n} WFS SKUs checked)"; unpublished WFS rows that all hold nothing =
    "{k} unpublished WFS items, all with 0 units available, on hand and inbound".
 9. **Similar published items** (for the rows that have a run rate, 10 at most, highest
-   first). `exports_create` on `walmart_listings`, filter `published_status =
-   PUBLISHED`, columns `sku`, `product_name`, `availability`, CSV, `limit 5000`. Turn a
-   name into words this way: split it on spaces, strip from each piece every character
-   that is not a letter or a digit, drop the pieces left empty, lower-case the rest. A
-   published SKU is **similar** when its first six words equal the unpublished item's
-   first six words; a name with fewer than six words has no similar items. Print up to
-   three per item, the ones with the highest `gmv_window` in 7b first, each with that
-   GMV and its `first_sale`, or "no sales in the window" when the filtered export of 7b
-   has no row for it.
-   This is a name match and nothing more: it finds a new version of the same product
-   and it also finds another size of it. Label it "similar published item - is it the
-   replacement?". A catalog above 5,000 published offers: skip this step and say so.
+   first). A catalog above 5,000 published offers ({P} in step 3): skip this step and
+   say so. `exports_create` on `walmart_listings`, filter `published_status =
+   PUBLISHED`, columns `sku`, `product_name`, `availability`, CSV, `limit 5000`. The
+   name of the unpublished item is its `product_name` in `walmart_listings` too, for
+   the match and for the report. Turn a name into words this way: split it on spaces,
+   strip from each piece every character that is not a letter or a digit, drop the
+   pieces left empty, lower-case the rest. A published SKU is **similar** when its
+   first six words equal the unpublished item's first six words; a name with fewer than
+   six words has no similar items. Sort the similar items by `gmv_window` in 7b,
+   highest first; one with no row in 7b comes last. Print up to three per item and,
+   when there are more, end the line with "+{k} more". Each gets its `gmv_window` and
+   its `first_sale`, or "no sales in the window" when the filtered export of 7b has no
+   row for it, and "out of stock" when its `availability` is `Out_of_stock`. A
+   `first_sale` within 7 days of `first_day` (7a) is the start of the history, not a
+   launch: print "selling since the start of the history or earlier" instead of the
+   date. This is a name match and nothing more: it finds a new version of the same
+   product and it also finds another size of it. Label it "similar published item - is
+   it the replacement?".
 10. **Group and rank** (rule 5). Inside "unpublished in the last 90 days" and
     "unpublished earlier" sort by run rate, highest first. Days dark = today minus
     `unpublished_date`; an item with no unpublish date shows its last sale instead. The
@@ -338,13 +348,15 @@ Walmart's text.
     `lifecycle_status`, the split by short reason, and how many of them are on
     Walmart's 90-day list. TOP is the first row of "unpublished in the last 90 days";
     when that group is empty, the first row of "unpublished earlier"; when both are
-    empty, "no unpublished item has sales in the window".
+    empty, "no unpublished item has sales in the window". The similar item TOP names is
+    the first one of that row.
 11. **Report** in the output format.
 
 ## Output format
 
 Leave out a part whose count is 0, write "1 item" and not "1 items", and cut a product
-name at 60 characters in the tables.
+name at 60 characters in the table rows. Print the names in TOP and the names of similar
+items in full: similar names differ only at the end.
 
 ```
 Walmart Unpublished Items - {account} - catalog read {YYYY-MM-DD HH:MM} UTC · sales window {first_day} to {last_day}{ · sales history still loading ({p}%)}
@@ -352,23 +364,23 @@ Walmart Unpublished Items - {account} - catalog read {YYYY-MM-DD HH:MM} UTC · s
 Walmart's 90-day list: {w} items ({code}: {n}, ...) · counts table: {code}: {n}, value ${v} as Walmart reports it{ · list is cut at 1,000}{ · {k} republished since: {skus}}{ · {k} no longer in the catalog: {skus}}
 TOP: {sku} ({product}) - unpublished {date}, {days} days dark - sold ${run rate} in the 30 days up to its last sale ({date}) - {short reason}{ - similar published item {sku2}: is it the replacement?}
 
-UNPUBLISHED IN THE LAST 90 DAYS ({n} items with sales, ${sum of run rates} in the 30 days before each went dark)
+UNPUBLISHED IN THE LAST 90 DAYS ({n} items with sales, ${sum of run rates} in the 30 days up to each item's last sale)
   SKU     Product     Unpublished  Days dark  Last sale  Run rate/30d       GMV in window  Lifecycle  Reason (code)            Stock
   {sku}   {name}      {date}       {d}        {date}     ${rr} ({u} units)  ${g}           RETIRED    {short reason} ({code})  WFS: 0 available, 0 on hand, 0 inbound (Out of Stock, out of stock since {date})
     End date {date}.{ Walmart flags: {trending}{, customer favorite}.}{ Price ${p} vs market ${mp}.}
-    Similar published item - is it the replacement? {sku2} ({name2}) ${g2} in window, first sale {date} · {sku3} ({name3}) no sales in the window
+    Similar published item - is it the replacement? {sku2} ({name2}) ${g2} in window, {first sale {date} | selling since the start of the history or earlier}{, out of stock} · {sku3} ({name3}) no sales in the window{ · +{k} more}
     Needs: {Walmart's fix}{ + stock}
 
 UNPUBLISHED EARLIER ({n} items with sales; not on Walmart's 90-day list, so no unpublish date)
   SKU     Product     Last sale    Run rate/30d       GMV in window  Lifecycle  Reason           Stock
   {sku}   {name}      {date}       ${rr} ({u} units)  ${g}           ARCHIVED   {short reason}   {fulfillment_type}: Out_of_stock
-    End date {date}. Similar published item - is it the replacement? {sku2} ({name2}) ${g2} in window, first sale {date}
+    End date {date}. Similar published item - is it the replacement? {sku2} ({name2}) ${g2} in window, {first sale {date} | selling since the start of the history or earlier}{, out of stock}{ · +{k} more}
     Needs: {Walmart's fix}{ + stock}
 
 NO SALES IN THE WINDOW: {z} unpublished items ({r} retired, {a} archived; {short reason}: {n}; {k} of them on Walmart's 90-day list) - nothing sold since {first_day}, nothing at risk. Republish them or leave them.
 
 BY REASON
-  {short reason}: {n} items{, {code} on the {k} that are on Walmart's list} - ${sum of run rates} in the 30 days before dark - {Walmart's text, once, with the link as "label (url)"}
+  {short reason}: {n} items{, {code} on the {k} that are on Walmart's list}{ - {m} with sales: ${sum of their run rates} in the 30 days up to each item's last sale} - {Walmart's text, once, with the link as "label (url)"}
 
 WFS STOCK STORED BUT NOT PUBLISHED
   SKU     Product     Units stored  Walmart's issue type  Inventory value (Walmart)  Storage fee, next 30 days (Walmart's estimate)
@@ -391,10 +403,11 @@ How to fill the lines:
   one sentence: the "What to do" cell of the codes table when the item has a code,
   otherwise the sentence itself. Add "+ stock" when the item has no units available
   (WFS) or its `availability` is `Out_of_stock`.
-- **Nothing unpublished** - the first line without the sales window, the second and
-  third lines ("Walmart's 90-day list: 0 items · counts table: no rows" when both are
-  empty), then "Nothing is unpublished: all {N} offers are published.", the WFS section
-  and the context line. No tables, no TOP, no sales line.
+- **Nothing unpublished** - the first line without the sales window; the second line,
+  ending in "· 0 unpublished" with no bracket; the third line ("Walmart's 90-day list:
+  0 items · counts table: no rows" when both are empty); then "Nothing is unpublished:
+  all {N} offers are published.", the WFS section and the context line, which ends at
+  "not a publishing one." here. No tables, no TOP, no sales line.
 
 ## Worked example (illustrative)
 
