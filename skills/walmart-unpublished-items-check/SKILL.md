@@ -65,10 +65,10 @@ runs in chat, read-only: it changes nothing on Walmart.
 4. **Money is what the item sold before it went dark.** Take each unpublished item's own
    sales from `walmart_item_performance`: its **last sale** day and its **run rate**,
    the GMV of the 30 calendar days up to and including that day. Rank by the run rate.
-   Sales here are gross: days with `gmv_value` above 0, before refunds and cancellations
-   booked on other days. Do not rank by `gmv_value` from Walmart's unpublished list: on
-   one account it was 0 for an item that had sold a four-figure amount in the 30 days up
-   to its last sale.
+   Sales here are net: a day's `gmv_value` is already that day's sales minus the refunds
+   and cancellations booked that day. Do not rank by `gmv_value` from Walmart's
+   unpublished list: on one account it was 0 for an item that had sold a four-figure
+   amount in the 30 days up to its last sale.
 5. **Three groups.** The **sales window** is the 365 days ending yesterday, or less when
    the sales history DataDoe holds is shorter.
    - **Unpublished in the last 90 days** - on Walmart's list, with sales in the window.
@@ -183,12 +183,18 @@ Walmart's text.
     `MM/DD/YYYY`. Walmart adds headers to this file without notice: read the keys you
     find and do not fail on a missing one. The status columns here are `publish_status`
     and `lifecycle_status`.
-  - `walmart_item_performance` - daily sales per SKU (`requiresDatePeriod: true`; `sku`,
-    `date`, `gmv_value`, `total_units`). The table also holds rows with a zero or
-    negative `gmv_value`: refunds and cancellations (negative GMV or negative units),
-    on one account days when an item was only viewed, on another units authorized at no
-    value. So always filter to `gmv_value > 0`: a SKU with no such row had no paid sale
-    in the window, and the units under the filter leave out units booked at no value.
+  - `walmart_item_performance` - one row per SKU and day (`requiresDatePeriod: true`;
+    `sku`, `date`, `gmv_value`, `total_units`). `gmv_value` is that day's sales minus
+    the refunds and cancellations booked that day, and `total_units` is net the same
+    way, so both can be zero or negative: a day with a refund and no sale is negative.
+    Rows with a `gmv_value` of 0 also exist: on one account days when an item was only
+    viewed, on another days with units authorized at no value. So sum `gmv_value`
+    without a `gmv_value > 0` filter: that filter drops the days on which refunds
+    outweighed sales and overstates the sales. Use it only for the last and the first
+    sale day: a SKU with no such row had no paid sale in the window. On the second
+    account `total_units` counted the no-value units on days with paid sales too, so
+    the units can be higher than the paid units: print them, do not divide the money by
+    them.
     Three limits to check and print (step 7a): the history can be shorter than the
     window - on one account it started nine months back while the first load of the
     table was still running, on another five months back, with the seller's first
@@ -269,22 +275,27 @@ Walmart's text.
      `min(date)` as `first_day` and `max(date)` as `last_day`, `columns` = the two
      aliases, JSON, `limit 1`. The window the report prints runs from `first_day` to
      `last_day`.
-   - **7b. Sales per SKU.** `exports_create` on `walmart_item_performance`, same `from`
-     and `to`, filter `gmv_value > 0`, `groupBy [sku]`, aggregations `sum(gmv_value)` as
-     `gmv_window`, `sum(total_units)` as `units_window`, `max(date)` as `last_sale`,
-     `min(date)` as `first_sale`, `columns` = `sku` and the four aliases, CSV, `limit
-     5000`, `orderByColumn sku`, no SKU filter (one row per SKU that sold; page with
-     `skip` above 5,000). An unpublished SKU with no row here goes to the group "no
-     sales in the window".
-   - **7c. Run rate.** For the unpublished SKUs that have a row in 7b: `exports_create`
-     on `walmart_item_performance`, same `from` and `to`, two filter rules - `gmv_value
-     > 0` and `sku in` the list - columns `sku`, `date`, `gmv_value`, `total_units`,
-     CSV, `limit 5000`, 13 SKUs per export (13 SKUs times 365 days stays under the cap).
-     Per SKU: the **run rate** is the sum of `gmv_value` over the 30 calendar days up to
-     its last sale - from `last_sale` minus 29 days up to and including `last_sale`,
-     whether or not each of those days had a sale. Keep the units of the same days and
-     `gmv_window` from 7b. More than 50 such SKUs: do this for the 50 with the highest
-     `gmv_window` and list the rest by `gmv_window`, without a run rate.
+   - **7b. Sales per SKU.** Two exports on `walmart_item_performance`, same `from` and
+     `to`, `groupBy [sku]`, CSV, `limit 5000`, `orderByColumn sku`, no SKU filter (page
+     with `skip` above 5,000):
+     - without a `gmv_value` filter: `sum(gmv_value)` as `gmv_window`, `columns` = `sku`
+       and the alias - the net sales of the window;
+     - with the filter `gmv_value > 0`: `max(date)` as `last_sale`, `min(date)` as
+       `first_sale`, `columns` = `sku` and the two aliases - one row per SKU that sold.
+
+     An unpublished SKU with no row in the filtered export goes to the group "no sales
+     in the window".
+   - **7c. Run rate.** For the unpublished SKUs that have a `last_sale` in 7b:
+     `exports_create` on `walmart_item_performance`, same `from` and `to`, two filter
+     rules - `gmv_value` not equal to 0 (operator `!=`) and `sku in` the list - columns
+     `sku`, `date`, `gmv_value`, `total_units`, CSV, `limit 5000`, 13 SKUs per export
+     (13 SKUs times 365 days stays under the cap). The rows with a negative `gmv_value`
+     stay in: they are the refunds and cancellations. Per SKU: the **run rate** is the
+     sum of `gmv_value` over the 30 calendar days up to its last sale - from `last_sale`
+     minus 29 days up to and including `last_sale`, whether or not each of those days
+     had a sale. Keep the units of the same rows and `gmv_window` from 7b. More than 50
+     such SKUs: do this for the 50 with the highest `gmv_window` and list the rest by
+     `gmv_window`, without a run rate.
 8. **WFS stock behind unpublished items.** Two exports:
    - `walmart_wfs_unpublished_recommendations`, all rows, the columns from
      Configuration, CSV, `limit 5000`.
@@ -315,7 +326,8 @@ Walmart's text.
    published SKU is **similar** when its first six words equal the unpublished item's
    first six words; a name with fewer than six words has no similar items. Print up to
    three per item, the ones with the highest `gmv_window` in 7b first, each with that
-   GMV and its `first_sale`, or "no sales in the window" when 7b has no row for it.
+   GMV and its `first_sale`, or "no sales in the window" when the filtered export of 7b
+   has no row for it.
    This is a name match and nothing more: it finds a new version of the same product
    and it also finds another size of it. Label it "similar published item - is it the
    replacement?". A catalog above 5,000 published offers: skip this step and say so.
@@ -366,7 +378,7 @@ WFS STOCK STORED BUT NOT PUBLISHED
   {None: {k} unpublished WFS items, all with 0 units available, on hand and inbound. | None: no WFS item is unpublished ({n} WFS SKUs checked). | No WFS inventory for this seller.}
 
 Context: {O} published offers are out of stock - a stock problem, not a publishing one; they are not in the tables above.
-Sales are gross: days with GMV above 0, before refunds and cancellations booked on other days.
+Sales are net of the refunds and cancellations booked in the same days.
 ```
 
 How to fill the lines:
@@ -414,8 +426,9 @@ The 31 out-of-stock published offers are one context line.
   context?
 - Did I print Walmart's text and short reason as written, and parse
   `unpublished_reasons` and `extra_columns` as JSON strings?
-- Did I filter `walmart_item_performance` to `gmv_value > 0` before reading the last
-  sale and the run rate, and say that sales are gross?
+- Did I sum `gmv_value` of `walmart_item_performance` without the `gmv_value > 0`
+  filter for the window and the run rate, use that filter only for the last and the
+  first sale day, and say that sales are net?
 - Did I rank by the run rate (the 30 calendar days up to the last sale), not by
   Walmart's `gmv_value`, by count or by price?
 - Did I read the limits of the sales history without the filter, print the window and
@@ -455,6 +468,11 @@ The 31 out-of-stock published offers are one context line.
 - Multiplying the run rate by the days dark and calling it lost sales.
 - Reading `max(date)` of the performance table as the last sale without the `gmv_value
   > 0` filter - the latest rows of a dark item are zero-sales and refund rows.
+- Summing sales from rows filtered to `gmv_value > 0`, or calling that sum gross. A
+  day's row is already net of its refunds and cancellations, so the filter drops the
+  days on which refunds outweighed sales and overstates what the item sold.
+- Dividing the run rate by the units to get a price - the units can include units
+  authorized at no value.
 - Reading the first sale day as the start of the sales history, or writing "never
   sold" when the history is nine months long or still loading.
 - Multiplying Walmart's storage fee estimate by the units, or reading
