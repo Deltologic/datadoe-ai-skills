@@ -83,9 +83,10 @@ fixes. Live from DataDoe, runs in chat, read-only: it changes nothing on Walmart
 4. **Rank offers by money, never by score.** Live offers: `gmv_30_days_value`
    descending, then `pageviews_30_days`. A low score on an offer nobody visits comes
    after a middling score on the best seller. Not-live offers: first the ones that just
-   went dark, by `gmv_30_days_value`; then the ones that sold earlier, by what they sold
-   in the last 180 days (`walmart_item_performance`); the ones that never sold are one
-   roll-up line, not a list.
+   went dark, by `gmv_30_days_value`; then the ones that sold earlier, by their sales of
+   the last 180 days, net of the refunds and cancellations booked in those days
+   (`walmart_item_performance`); the ones that never sold are one roll-up line, not a
+   list.
 5. **Content: read the attribute scores, not the counters.** The per-attribute detail is
    in `walmart_item_listing_quality.score_details`. The row-level `content_issue_count`
    is not a substitute: on one account it was 0 on every row while every row carried
@@ -205,11 +206,12 @@ An issue text can be present with nothing to do: an offer with dozens of ratings
     `listing_quality`, `content_score`, `rating_review_score`,
     `competitive_price_score` (can be empty), `shipping_score`, `offer_score`,
     `transactability_score`, `defect_ratio`, `item_defect_count`.
-  - `walmart_item_performance` - daily sales per SKU (`requiresDatePeriod: true`;
-    `sku`, `date`, `gmv_value`, `total_units`). Used only for the not-live offers: what
-    each sold in the last 180 days and when it last sold. The table also holds
-    cancellation and refund rows with a zero or negative `gmv_value`, so always filter
-    to `gmv_value > 0`: a SKU with no such row sold nothing in the window.
+  - `walmart_item_performance` - one row per SKU and day (`requiresDatePeriod: true`;
+    `sku`, `date`, `gmv_value`). Used only for the not-live offers: what each sold in
+    the last 180 days and when it last sold. `gmv_value` is that day's sales minus the
+    refunds and cancellations booked that day, so it can be zero or negative: sum it
+    without a filter. Filter to `gmv_value > 0` only to find the last day with a sale:
+    a SKU with no such row sold nothing in the window.
   - `walmart_wfs_inventory` (when any offer has `wfs_flag = TRUE`) - one row per SKU,
     current state, no date: `available_units`, `inbound_units`, `stock_status`
     (`In Stock`, `At Risk`, `Out of Stock`, `New To WFS`, `Long Term Out of Stock`
@@ -279,21 +281,26 @@ An issue text can be present with nothing to do: an offer with dozens of ratings
    older than the stock read: an offer can still read in stock in the snapshot while
    WFS already shows no units. A not-live offer with `inbound_units` above 0 reads
    "restock inbound: {n} units", not "restock".
-10. **Not-live offers.** `exports_create` on `walmart_item_performance`, `from` = 180
-    days ago, `to` = yesterday, filter `gmv_value > 0`, `groupBy [sku]`,
-    `sum(gmv_value)`, `sum(total_units)`, `max(date)`, CSV, `limit 5000`. With the
-    filter the sum is gross sales and `max(date)` is the last day with a sale; without
-    it a refund row would count as a sale and a later cancellation row would pass for
-    the last sale. Join on `sku` and group the not-live offers (rule 1):
+10. **Not-live offers.** Two exports on `walmart_item_performance`, `from` = 180 days
+    ago, `to` = yesterday, `groupBy [sku]`, CSV, `limit 5000`:
+    - without a filter: `sum(gmv_value)` - the offer's net sales, after the refunds and
+      cancellations booked in the window;
+    - with the filter `gmv_value > 0`: `max(date)` - the last day with a sale. Without
+      the filter the latest row can be a refund, a cancellation or a day with no sale.
+
+    Do not take the sales from the filtered export: a day's row is already net, so the
+    filter drops every day on which refunds outweighed sales and overstates what the
+    offer sold. Join both on `sku` and group the not-live offers (rule 1):
     - **Just went dark** = `gmv_30_days_value` above 0 in the snapshot. Rank by it.
       These come first.
-    - **Sold earlier** = not in the first group, with a row in this export. List them
-      by 180-day GMV with the last sale date.
-    - **Never sold** = no row: report the count once, with their common status when
-      there is one (on one account nearly all of them were `New To WFS` with 0 units -
-      set up but never launched). Name the never-sold offers that have `inbound_units`
-      above 0: they are being launched, and their content is worth fixing before the
-      stock lands.
+    - **Sold earlier** = not in the first group, with a row in the filtered export. List
+      them by 180-day net sales with the last sale date. Net sales of 0 or below mean
+      everything the offer sold came back: keep the figure and list the offer last.
+    - **Never sold** = no row in the filtered export: report the count once, with their
+      common status when there is one (on one account nearly all of them were
+      `New To WFS` with 0 units - set up but never launched). Name the never-sold offers
+      that have `inbound_units` above 0: they are being launched, and their content is
+      worth fixing before the stock lands.
 11. **Trend** (when step 3 found more than one snapshot day). Pull `sku`,
     `listing_quality_score` and the five part scores for the earliest snapshot day in
     the 30-day window. Report the average then and now, and the offers whose score
@@ -374,8 +381,8 @@ CANNOT SELL TODAY ({D} offers)
   Just went dark (sold in the last 30 days) - sales being lost now:
   SKU      Product          GMV/30d   Last sale   Stock                      Walmart's issue -> action
   {sku}    {name}           ${g}      {date}      {inbound: {n} units | 0}   {published_instock_issue} -> {publish_instock_suggested_action}
-  Sold earlier (in the last 180 days, not in the last 30):
-  SKU      Product          GMV/180d  Last sale   Stock                      Walmart's action
+  Sold earlier (in the last 180 days, not in the last 30) - sales net of refunds and cancellations:
+  SKU      Product          Net/180d  Last sale   Stock                      Walmart's action
   {sku}    {name}           ${g}      {date}      {inbound: {n} units | 0}   {publish_instock_suggested_action}
   Never sold: {z} offers ({common status}) - they lower the account score and put no sales at risk. Launch them or retire them.
   Launching: {sku} has {n} units inbound - fix its content before the stock lands.
@@ -407,8 +414,9 @@ reproduced on the current value, with nothing to change; a spelling flag names a
 material that is in the text, so it is listed as a question; a product-type attribute
 with no value is reported as not set, with one of Walmart's valid values proposed. Of
 the 54 not-live offers one ran out last week and still shows $640 for the last 30 days:
-it heads the restock list. One more sold $920 before it ran out in October. The other 52
-were never stocked and appear as one line: launch or retire.
+it heads the restock list. One more sold $920 in the last 180 days, net of refunds,
+before it ran out in October. The other 52 were never stocked and appear as one line:
+launch or retire.
 
 ## Quality self-check
 
@@ -438,8 +446,8 @@ were never stocked and appear as one line: launch or retire.
 - Did I mark a title "formula not checked" when I did not have the style guide formula?
 - Did every draft keep to the facts in the current attribute values, and did I ask
   about facts that differ between attributes?
-- Did I filter `walmart_item_performance` to `gmv_value > 0` before reading sales and
-  the last sale date?
+- Did I sum `gmv_value` of `walmart_item_performance` without a filter, and take the
+  last sale date from the export filtered to `gmv_value > 0`?
 - Did I warn about a live offer that WFS shows with no units?
 - Did I avoid any estimate of sales gained from a higher score?
 
@@ -465,7 +473,11 @@ were never stocked and appear as one line: launch or retire.
 - Counting issue entries instead of offers - a code can sit twice on one attribute.
 - Naming a target number of images - Walmart's data gives a count and a score only.
 - Reading `max(date)` of the performance table as the last sale without the
-  `gmv_value > 0` filter - the latest row can be a cancellation or a refund.
+  `gmv_value > 0` filter - the latest row can be a cancellation, a refund or a day with
+  no sale.
+- Summing sales from rows filtered to `gmv_value > 0`. A day's row is already net of its
+  refunds and cancellations, so the filter drops the days on which refunds outweighed
+  sales and overstates what the offer sold.
 - Treating a missing snapshot day as a data failure, or comparing with "yesterday" when
   the last snapshot is three days older.
 - Listing dozens of never-launched offers one by one above the few that sell.
