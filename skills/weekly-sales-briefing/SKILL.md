@@ -1,7 +1,7 @@
 ---
 name: weekly-sales-briefing
 description: >-
-  Generate a structured weekly Amazon sales briefing as an interactive HTML card. Use this skill whenever the user asks for a weekly sales report, weekly briefing, weekly summary, sales overview, or any request combining "week" with sales/revenue/performance. Also trigger when the user says things like "how did we do this week", "give me the weekly numbers", "show me this week's sales", or "weekly recap". The skill fetches live data from DataDoe (production) for pointed seller and renders a polished interactive HTML card with KPIs, top SKUs, biggest drops, and AI-generated insights.
+  Weekly sales briefing for every account you sell on - Amazon Seller, Amazon Vendor and Walmart - for one account, several or all of them, as one interactive HTML card. Shows this week's sales against last week and the same week four weeks ago, the top products, the biggest drops and 1-2 insights, and never adds up sales that do not belong together. Use whenever the user asks for a weekly sales report, weekly briefing, weekly summary, sales overview, or any request combining "week" with sales/revenue/performance. Also trigger on "how did we do this week", "give me the weekly numbers", "show me this week's sales", "weekly recap", "Walmart sales this week", "weekly sales for all my accounts", "all marketplaces this week" or "compare my accounts this week". Reads live data from DataDoe and changes nothing.
 metadata:
   author: DataDoe
   check-more-skills-at: https://app.datadoe.com/hub/ai-agents-and-skills
@@ -12,239 +12,183 @@ metadata:
   output: report
 ---
 
-# Weekly Sales Briefing Skill
+# Weekly Sales Briefing
 
-Generates a structured Amazon sales briefing for the selected seller from DataDoe production data, rendered as an interactive HTML card artifact.
-
-## Configuration
+One HTML card with the sales of the last 7 complete days for the accounts the user chooses. Sales
+only and read-only: it needs no DataDoe Action. For profit, margin, fees and TACoS use
+`weekly-business-review`.
 
 - **MCP base**: https://mcp.datadoe.com/mcp/v1
-- **Seller**: resolve at run time with `sellers_and_vendors_list` - pick the seller the user
-  means (ask if several match), keep its `id` as `sellerOrVendorId`, its `name` for the
-  header, and its `marketplaceCountryCode` for the currency. Never hardcode a seller.
-- **Currency**: derive from the marketplace. Note the two spellings: `sellers_and_vendors_list`
-  returns `marketplaceCountryCode: UK` while table columns return `GB` for the same rows -
-  map both (`UK`/`GB` -> GBP £, `DE`/`FR`/`IT`/`ES`/`NL` -> EUR €,
-  `US` -> USD $, `CA` -> CAD $, and so on) and use that symbol everywhere below (written as
-  `{cur}` in this document). Never hardcode one symbol.
-- **Data cost**: both tables used below are premium export (5 AI Tokens instead of 2;
-  always-on default dataset, never disabled). Do not print the token cost in the card.
-- **Anchor to the last complete day, not to "today".** Sales on the profit tables run
-  **~1 day behind** (shipped-order sales, refreshed intraday at 10am / 1pm / 4pm - the
-  newest day is still filling), traffic (sessions / page views / buy box) runs **up to 3
-  days behind** and can be revised for up to 30 days, and mid-window gaps still happen.
-  Calendar windows off "today" therefore include partial days and fake a collapse. First
-  detect the last complete day and which days are actually present (workflow step 1). The **last complete day is the last day of
-  the longest recent contiguous run of present days** - not simply the latest present
-  day. An isolated present day after a hole (e.g. one day of data after a 4-day gap) is
-  not an anchor: anchoring there yields a 3/7 "this week" and a fake -58%. Then:
-  - **"This week"**: the 7 days ending on the last complete day.
-  - **"Last week"**: the 7 days before that.
-  - **"Last month"**: the same 7-day window 4 weeks before "this week".
-- Build each window from the **days actually present** and count how many of the 7 have
-  data (effective days) - never assume all 7 are there.
-- Lightweight by design (the quick sales-only read). For the deep profit / margin / TACoS
-  / fee-settlement drill, use **`weekly-business-review`**.
+- **This file** holds the flow, which is the same for every marketplace. What "sales" means, the
+  tables, the last complete day and the traps are in one file per account type. **Read the file
+  of every account type you report before you create an export for it.**
 
----
+| `accountType` | Shown as | File |
+|---|---|---|
+| `SELLER` | Amazon Seller | [references/amazon-seller.md](references/amazon-seller.md) |
+| `VENDOR` | Amazon Vendor | [references/amazon-vendor.md](references/amazon-vendor.md) |
+| `WALMART_SELLER` | Walmart | [references/walmart.md](references/walmart.md) |
 
-## Data Source
+If you have only this `SKILL.md` and cannot open those files, stop and ask the user to add the
+whole skill folder (the ZIP from the DataDoe Hub). Do not guess tables or definitions.
 
-Two tables, both with `requiresDatePeriod: true` - top-level `from` / `to` are mandatory
-on every export (a filter on `date` does not replace them):
+## 1. Choose the accounts
 
-- **"Profit by Date"** - table `amazon_profit_by_date`: account level, **one row per date
-  and currency**. Used for the calibration pull (which days are complete).
-- **"Profit by SKU & Date"** - table `amazon_profit_by_sku_and_date`: **one row per SKU,
-  child ASIN and date**. Used for the three window exports.
+List the accounts with `sellers_and_vendors_list`, 10 per page, until the last page. Accounts
+whose `accountType` is in the table above have sales data. If the choice includes others (Ads-only,
+unconnected, a type not in the table), skip them and name them in one line of the card.
 
-Resolve each `sourceId` with `exports_sources_get` (query "profit by date" / "profit by
-sku") and confirm the hit on `tableName`; do not hardcode the ids. Both sit in the
-always-on default dataset, so there is no deprecation warning to carry into the card.
-Key columns:
+1. The user named accounts, a group, a marketplace or "all": use those. If a single name fits
+   several accounts, ask which one.
+2. Only one account has sales data: use it, ask nothing.
+3. Several accounts and none named: **ask once and wait.** Show the list (name, marketplace, type;
+   with more than 10, sum them up by group or marketplace), offer "all of them", and give the cost
+   of all and of a single account per type.
 
-- `amazon_profit_by_date`: date, currency, total_sales, total_units_sold, total_orders,
-  total_sessions
-- `amazon_profit_by_sku_and_date`: date, child_asin, sku, product_name, total_sales,
-  total_units_sold, total_orders (and sales_tax if the user wants ex-VAT)
+**Cost in AI Tokens.** One export reads up to five accounts of the same type and costs the same for
+one as for five (5 for a premium table, 2 for a standard one):
 
-`total_sales` is sales from **shipped** order items and is **VAT-inclusive** on marketplaces
-where Amazon reports prices with tax (all except US/CA); for ex-VAT revenue also sum
-`sales_tax` and subtract it. The traffic columns (`total_sessions`, `total_page_views`,
-`avg_buybox_percentage`) come from Amazon's Sales and Traffic report and lag **up to 3
-days** (revisable for 30) while sales lag ~1 day - judge their completeness separately
-(step 0).
+| Per account type | Overview, for each started five accounts | Product lists, once |
+|---|---|---|
+| Amazon Seller | 5 | 10 |
+| Amazon Vendor | 2 | 6 |
+| Walmart | 2 | 4 |
 
-First a **calibration pull** to find the real data days, then **three window exports**:
+One Amazon Seller account costs 15, and so do five. With 6 accounts or more say "up to", because
+the product lists then cover only five of them. Say the cost when you ask, never in the card.
 
-0. **Calibration**: one `exports_create` on `amazon_profit_by_date` over the last **~50
-   days** (lag + 35 days - it must cover the 4-weeks-ago window too, which a 30-day pull
-   misses), `groupBy: ["date", "currency"]` (account rows are per date *and* per currency;
-   grouping on `date` alone would merge currencies), aggregations `sum(total_sales)`,
-   `sum(total_units_sold)`, `sum(total_orders)` and `max(total_sessions)` (account-level
-   rows are already one per date, so `max` just carries the day's value through),
-   `orderByColumn: date`, JSON, `limit: 100` (one row per day per currency, ~50 rows).
-   This table has no per-ASIN row count, so completeness is judged on the values:
-   - **Sales-present day**: `total_sales` *and* `total_units_sold` at or above ~60% of
-     their median over the span (relative, per account - never a fixed amount). Sales are
-     shipped-order sales that run ~1 day behind, so expect the newest day (sometimes two)
-     to fall under the threshold - that is the normal lag, not an outage. A day under the
-     threshold inside the span is a gap. **Mandatory cross-check:** add `sum(unshipped_sales)`; a day where it exceeds ~10% of `total_sales + unshipped_sales` is still filling and is NOT complete even if it passes the 60% test (observed: a day at 74% of median sales with 18.5% unshipped flipped the week-over-week sign).
-   - **Traffic-present day**: judged **separately** - `total_sessions` at or above ~60% of
-     its median. Traffic lags far more than sales (Amazon says up to 3 days; measured 11-13
-     days behind on a UK account, with holes), so the traffic-present tail is whatever this
-     detection finds, and the days after it are **traffic-provisional even when their sales
-     are complete**. This briefing is
-     sales-only and anchors on sales presence; if you show any traffic or rate metric,
-     compute it from traffic-present days only and say so in the card.
-   - The **last complete day** = the last day of the **longest recent contiguous run** of
-     sales-present days. Walk back from the tail: skip any isolated present day that sits
-     after a hole and anchor on the run before it (e.g. present 08-30..09-20, hole
-     09-21..09-24, isolated 09-25 -> anchor 09-20, not 09-25). Only if no 7-day contiguous
-     run exists in range, fall back to the latest present day and label every window
-     provisional. Anchor the windows below to the last complete day.
-1. **This week**: the 7 days ending on the last complete day.
-2. **Last week**: the 7 days before that.
-3. **Last month (same window)**: the same 7-day window 4 weeks before "this week".
-   Each window is **one grouped export** on `amazon_profit_by_sku_and_date`
-   (`groupBy [child_asin, product_name]`, see step 2) - never an ungrouped per-day pull:
-   rows on this table are per SKU per day, so a 7-day window at ~1,600 ASINs is well over
-   11k rows and silently overflows the 5,000-row CSV cap (the server returns exactly the
-   limit and warns that rows may be missing).
-   > Tip: Fire the three window exports concurrently, then poll them together. Each
-   > typically completes in under 30 seconds. Poll every 5 seconds. Never give up before completion.
+**Scheduled or repeated run: never ask.** Use the accounts saved in the task. If none are saved, use
+all accounts with sales data and say so in the card. When the user sets up such a run, write the
+chosen account names and ids into the task. A saved account that is gone gets one line in the card.
 
----
+## 2. Daily totals and the week
 
-## Step-by-step Workflow
+Run the **daily totals** export of each account type (its file has the columns) for the 50 days that
+end yesterday. Fire the exports together. From the rows, find each account's **last complete
+day** with the rule in its file. Never use "today" as the anchor: the newest days are still filling
+and would fake a collapse.
 
-### 1. Calibrate, then compute date ranges
+**One account.** The week ends on its last complete day.
 
-First run the calibration pull (Data Source step 0): list the dates actually present in
-the last ~50 days and pick the **last complete day** (end of the longest recent contiguous
-run of present days - not an isolated day after a hole). Compute the three windows anchored
-to that day (not to "today"), formatted `YYYY-MM-DD`, check that all three fall inside the
-calibration span, and note which dates inside each window are missing - you'll disclose
-effective days per window later.
+**Several accounts.** All share one week, so the rows can be compared:
 
-### 2. Create three exports
+- Take the newest last complete day of all chosen accounts. An account that ends **more than 4 days
+  before it is late.**
+- The shared week ends on the **earliest** last complete day of the accounts that are not late.
+- A late account does not pull the others back. It keeps its own last complete week. Print those
+  dates in its row with "complete data ends {date}", and leave it out of every total and every
+  product list.
 
-Call `exports_create` three times (one per window, concurrently if possible) with:
+The three weeks, for every account:
 
-- `sellerOrVendorIds`: `[<id from sellers_and_vendors_list>]` (an array, not a singular key)
-- `sourceId`: the id resolved above for `amazon_profit_by_sku_and_date`
-- `groupBy`: `["child_asin", "product_name"]` - one row per ASIN for the whole window
-  (~2,500 rows here), so the export stays under the 5,000-row CSV cap; it also folds an
-  ASIN's several SKU rows into one. Do **not** request `date` ungrouped per ASIN: a
-  7-day window is 11k+ rows and gets truncated at the cap.
-- `aggregations`: `sum(total_sales)` as `sales`, `sum(total_units_sold)` as `units`,
-  `sum(total_orders)` as `orders` (optionally `countDistinct(date)` as `days` to see how
-  many days each ASIN sold on, and `sum(sales_tax)` as `tax` for an ex-VAT view).
-  **`sum` is only right for sales, units and orders.** `total_sessions`,
-  `total_page_views` and `avg_buybox_percentage` are "for the child ASIN on this date"
-  and are **repeated on every SKU row of that ASIN**, so summing them over SKU rows
-  double-counts every multi-SKU ASIN. If you need traffic, run a separate export
-  `groupBy ["date", "child_asin"]` with `max()` for those three columns and add them
-  across days in code - never `sum()` them in the grouped export.
-- `outputType`: `"CSV"`, `limit`: `5000` (both are required by `exports_create`)
-- `from` / `to`: the appropriate window per export - mandatory on this table
-  (`requiresDatePeriod: true`); these are the only accepted date keys, the legacy camelCase
-  names are rejected and a `date` filter does not replace them
+- **This week**: the 7 days that end on the chosen day.
+- **Last week**: the 7 days before.
+- **Four weeks ago**: the same 7 days, 28 days earlier.
 
-If any export returns `rowCount` equal to the limit, the catalog is larger than the cap -
-say so and do not treat the totals as complete.
+If the chosen day is more than 5 days before today, open the card with "Complete data ends
+{date}". An account whose three weeks do not fit into the 50 days, or that has no last complete
+day, gets "no current data since {date}" and no figures. Never show missing data as a drop.
 
-### 3. Poll until complete
+If an export returns `historicalDataStillLoadingNotice`, say that the history is still loading. Days
+before the account's first row are then missing, not zero.
 
-Poll each export's status every 5 seconds. When all three are `COMPLETED`, download the raw CSV/JSON content.
+**Missing days.** Count the days with data in each week. The account's file says what is a missing
+day and what is a real zero. If one of the two weeks compared has fewer than 7, call that
+comparison
+**provisional**, state the count ("5 of 7 days"), and do not present the difference as a real move.
 
-### 4. Aggregate per ASIN
+## 3. Figures and totals
 
-Each window export already comes back as one row per `child_asin` + `product_name` with
-summed `sales` / `units` / `orders` - that is the revenue per ASIN per period. Sum the rows
-for the window total; it should closely match the calibration's per-day `sum(total_sales)`
-from `amazon_profit_by_date` over the same dates and currency (a cheap reconciliation - a
-material gap means an export was truncated).
-**Count effective (present) days per window** (out of 7) from the calibration data. If a
-window has < 7 present days, either normalize the comparison to a per-present-day basis OR
-label that window **provisional** and state how many days it reflects. Check ALL windows -
-an under-counted last week fakes a boom just as a partial this week fakes a collapse.
+All three weeks come from the daily totals, per account and currency:
 
-### 5. Compute KPIs
+- **Sales this week.**
+- **Against last week** and **against four weeks ago**: difference in money and in %. If the
+  earlier week is zero or less, the % is "n/a". Calculate the % from the exact amounts and round
+  once, to one decimal.
 
-- **This week revenue**: sum of `total_sales` for this week
-- **vs last week**: absolute `{cur}` change + % change
-- **vs last month (same window)**: absolute `{cur}` change + % change
+**Totals.** Add accounts only when they have the same currency **and** the same *total group*, which
+their files name. Never convert currencies. Never add a Vendor account to the others: its sales are
+Amazon's revenue, not the user's. Amazon Seller US and Walmart may be added; print the difference of
+their definitions next to that total. An account alone in its group gets no total, and there is no
+grand total over groups. A total is provisional if one of its accounts is.
 
-If any window is provisional (< 7 present days), mark the affected KPI provisional and do
-NOT present a partial-week delta as a real move. If you show any rate metric (conversion /
-buy-box), remember there is no conversion column on this table - compute conversion as
-`total_units_sold / total_sessions` (or `total_orders / total_sessions`) from the
-per-ASIN `max()` traffic export (step 2), use traffic-present days only (the newest ~3
-days of traffic are provisional even when sales are complete) and flag it provisional too.
+## 4. Product lists
 
-### 6. Rank SKUs
+Count only accounts that have figures and are not late.
 
-- **Top 5 by revenue this week**: sort by this week's `total_sales` descending, take top 5. Show ASIN, product name (truncated to ~40 chars), revenue, units.
-- **Top 3 drops vs last week**: compute `this_week_revenue - last_week_revenue` per ASIN. Sort ascending (most negative first), take top 3. Show ASIN, name, this week revenue, last week revenue, and `{cur}` / % drop. Only include ASINs that had revenue in both periods.
-  **Same provisional guard as the KPI block:** if either window has < 7 effective days,
-  the "drops" are just the biggest SKUs seen for fewer days (a 3/7 week prints every hero
-  SKU as a -50..-80% drop). Either rank on per-present-day revenue and label the section
-  provisional, or suppress the section and say why - never present partial-week drops as
-  real moves.
+- 1 to 5: lists for each of them.
+- 6 or more: lists for the **five accounts whose units changed most** against last week, up or down,
+  as a number of units, not in %. Units have no currency, so accounts can be compared. Say in the
+  card how they were chosen, and offer the lists of the others.
 
-### 7. Generate 1–2 insights
+For these accounts run the **product** export of their type twice: this week and last week. Take
+the rows of up to five accounts of one type in one export and split them by `seller_or_vendor_id`.
+Add up rows with the same ASIN or SKU and use the name of the row with the highest sales. Then,
+per account:
 
-Write short, sharp observations using the data. Examples:
+- **Top 5 products** by sales this week: name, ASIN or SKU, sales, units. Shorten the name to
+  about 40 characters, but keep what tells similar products apart, such as size or pack.
+- **Biggest drops**: sales this week minus last week, only products with sales above zero in both
+  weeks, the 3 most negative. Show both weeks, the difference in money and in %.
+- Products with sales last week and none this week are not in that list. Name those that lost more
+  than the third drop, three at most: "No sales this week: {name}, {amount} last week".
+- With a provisional comparison leave out the drops and the products without sales, and say why.
+  Fewer days or unshipped orders would turn every top product into a "drop".
 
-- "Revenue down 8% WoW, driven by SKU X dropping {cur}Y"
-- "Top performer [SKU] up {cur}Z vs last week"
-- "3 SKUs declined >20% WoW — may indicate stock or ranking issues"
-  Keep each insight to one sentence.
+The products of a week add up to the daily total of that week. A gap over 1% means a cut or wrong
+export: find the reason before you go on.
 
-### 8. Render the HTML card artifact
+**Insights.** One or two for the whole card, one sentence each, naming the account when there are
+several. Say what the figures show: "Sales down 8%, half of it from {product}". A holiday or a sales
+event such as Black Friday in one of the weeks may be named as a possible cause. Do not guess other
+causes.
 
-## Produce a single-file HTML artifact. See the **Output Format** section below.
+## 5. The card
 
-## Output Format
+One self-contained HTML file: inline CSS and JS, nothing loaded from outside, dark neutral
+dashboard look, readable at normal chat width. Green for up, red for down, grey for 0.0% or a
+provisional change. Every amount carries its currency: use the code (USD, CAD) when two currencies
+in the card share a symbol.
 
-Render a polished, self-contained HTML card. Requirements:
+**One account**
+1. Header: "{account name} - Weekly Sales Briefing", the dates of the week, days present if fewer
+   than 7.
+2. Three tiles: this week, against last week, against four weeks ago. The last two also show the
+   sales of the earlier week.
+3. Top 5 products. 4. Biggest drops. 5. Insights.
 
-- **Dark/neutral palette** — professional seller-dashboard aesthetic
-- **Four sections** clearly delineated:
-  1. **KPI Block** — three metric tiles: This Week Revenue / vs Last Week / vs Last Month. Use color coding: green for positive, red for negative, neutral for flat. Mark a KPI **provisional** when its window has < 7 present days.
-  2. **Top 5 SKUs by Revenue** — clean table or card list. Show rank, product name (truncated), ASIN, revenue (`{cur}`), units sold.
-  3. **Biggest Drops vs Last Week** — top 3 ASINs with largest `{cur}` decline. Show name, this week `{cur}`, last week `{cur}`, Δ`{cur}`, Δ%. Label the section **provisional** (or replace it with a one-line explanation) when either window has < 7 present days.
-  4. **Insights** — 1–2 bullet points in a highlighted panel.
-- **Header**: "<seller name from `sellers_and_vendors_list`> — Weekly Sales Briefing", subtitle showing the anchored date range and completeness (e.g. "14–24 Jul 2026 · this week 5/7 days present — provisional")
-- **Footer**: "Data via DataDoe · Generated [today's date] · sales complete through
-  [last complete day]". When a window is provisional, say how many days it reflects. If
-  the card shows any traffic or rate figure and its window includes days after the last
-  traffic-complete day, add one line: "Sessions / page views for [dates] are provisional -
-  Amazon traffic data lags sales by {n} days here and may be revised." Do not print token costs.
-- No external dependencies (pure HTML/CSS/JS, inline everything)
-- Responsive — readable at typical desktop artifact width
+**Several accounts**
+1. Header: "Weekly Sales Briefing - {n} accounts" (those with figures) and the shared week with
+   its dates.
+2. Insights.
+3. Overview: one row per account with name, marketplace, sales this week, against last week,
+   against four weeks ago. Group the rows by currency and total group, with the total below its
+   rows. Sort the rows of a group by sales, and the groups by units this week. Never rank amounts
+   of different currencies. Late accounts come last, each with its own dates.
+4. One section per account from step 4, in the order of the overview: top 5 and biggest drops.
+   With more than two, make the sections collapsible.
 
----
+**Footer of both**
+- What "sales" means, one line per account type shown, in the words of its file.
+- "Data via DataDoe - Generated {today} - sales complete through {last day of this week}".
+- The **Disclose** line of each file, when it applies.
+- Accounts skipped or without current data, one line.
 
-## Error Handling
+## Exports
 
-- If an export fails, retry once. If it fails again, note the error in the artifact and show partial data.
-- If `exports_create` rejects the request over a missing date period, you omitted `from` / `to` - both tables require them (`requiresDatePeriod: true`).
-- Lag/gaps are handled up front by anchoring to the last complete day (step 1 - the end of the longest contiguous run, so a hole right before the tail moves the anchor back past it), not by ad-hoc shifting afterwards. The newest day (sometimes two) falling under the sales threshold is the normal ~1-day shipped-sales lag; traffic trailing by up to 3 days is normal too - neither is an error. If a specific date inside a window is still missing, treat it as a gap (reduce that window's effective-day count and disclose it) rather than blindly shifting the whole window.
-- If `product_name` is empty for an ASIN, display the ASIN itself as the label.
-- Rate limit (HTTP 429): wait the `Retry-After` seconds, then retry.
-
----
-
-## Multiple sellers / marketplaces
-
-Nothing in this skill is seller-specific: the seller, its name and its currency all come
-from `sellers_and_vendors_list` at run time, and the table and column names are the same
-for every seller. For a multi-account org, run the briefing once per seller (one
-`sellerOrVendorIds` entry per run) rather than mixing currencies in one card; both
-profit tables carry a `currency` column (the calibration rows are per date and
-currency), so if one seller reports in more than one currency, keep one currency per
-card as well. The
-three-window rolling comparison (this week / last week / same window 4 weeks ago) works for
-any marketplace and any granularity.
+- Find each `sourceId` with `exports_sources_get`: search the table name and check `tableName`.
+  Never hardcode an id. If a table is missing or off for an account, skip that account and name
+  it. You need `exports_source_get` only if an export rejects a column.
+- One export reads Amazon Seller, Vendor **or** Walmart accounts, never a mix, and at most five.
+- `exports_create` needs `columns`, `limit` and `outputType`. `columns` lists the `groupBy`
+  columns and the aliases. Use `CSV` with `limit: 5000`. Send `from` and `to` (`YYYY-MM-DD`)
+  unless the account's file says otherwise. A filter on `date` does not replace them.
+- Product exports: `having` is `{"combinator": "and", "rules": [{"field": "sales", "operator":
+  "!=", "value": "0", "not": false}]}`, sorted by `sales` `DESC`. If `rowCount` equals the limit,
+  get the rest with `skip: 5000`.
+- Poll `exports_get` every 5 seconds. Several minutes are normal. If an export fails, or is still
+  `PENDING` after 10 minutes, send it once more and use the one that completes first. If that
+  fails too, show the rest and name what is missing.
+- Read the CSV by header name. An empty result can come without a header.
+- On HTTP 429 wait for `Retry-After`, then retry.
+- Missing product name: show the ASIN or SKU.
