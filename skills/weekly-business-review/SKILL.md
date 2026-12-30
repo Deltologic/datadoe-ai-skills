@@ -38,7 +38,8 @@ sales-only snapshot use the **Weekly Sales Briefing** instead. Live from DataDoe
    sources lagged 6+ days with mid-series gaps. Never assume "this week = the last 7 calendar
    days" or a fixed lag - detect the **last complete day dynamically** (see workflow),
    anchor both week windows to it, and count each week's **effective (complete) days**.
-   If a week is missing days, normalize by effective days or mark it **provisional** -
+   A low day is not a missing day: at Christmas sales can really be under half of normal
+   (step 3 says how to tell). If a week is missing days, normalize by effective days or mark it **provisional** -
    never present a partial week's drop as a real move. (Same completeness guard as the
    Sales-Movers and Buy-Box skills; the lag it detects differs per source.)
 2. **Compare to normal, not just last week.** Show this week vs the **trailing
@@ -116,8 +117,10 @@ sales-only snapshot use the **Weekly Sales Briefing** instead. Live from DataDoe
   on every ASIN): the Sales Movers probe - one export on `amazon_profit_by_sku_and_date`,
   `filters` `total_sessions > 0` and `marketplace_country_code` = the marketplace,
   `groupBy [date]`, `countDistinct` on `child_asin`; a missing date counts as 0, and a day
-  passes at ~60% of the median daily count. Weight per-ASIN buy box by `total_page_views`
-  and leave out ASIN-days with 0 page views.
+  passes at ~60% of the median daily count. A day below that is a real quiet day, not a
+  missing one, when `asin_browser_sessions` + `asin_mobile_sessions` in
+  `amazon_profit_by_date` equal `browser_sessions` + `mobile_sessions` and are not 0. Weight
+  per-ASIN buy box by `total_page_views` and leave out ASIN-days with 0 page views.
 - **Weekly buckets are built in code, not with `dateInterval WEEK`.** `dateInterval WEEK`
   returns fixed Sunday-start calendar buckets regardless of `from`, and its newest bucket
   includes the partial current day; no request parameter shifts the boundary to the last
@@ -138,17 +141,25 @@ sales-only snapshot use the **Weekly Sales Briefing** instead. Live from DataDoe
    once on `amazon_profit_by_date`, the last ~63 days plus a few days of slack (8 weeks of
    trend + the 4 baseline weeks), `groupBy [date, currency]`, sum `total_sales`, `profit`,
    `ad_spend`, `cogs_total`, `total_fees`, `fba_fees`, `total_selling_fees`, `sales_tax`,
-   `refund_cost`, `total_units_sold` and `unshipped_sales` with distinct aliases
+   `refund_cost`, `total_units_sold`, `unshipped_sales` and `ordered_product_sales` with
+   distinct aliases
    (`sum(profit) as profit_sum`, `sum(refund_cost) as refund_cost_sum`,
-   `sum(unshipped_sales) as unshipped_sum`; `as profit` errors `ALIAS_COLLISION`). This single export feeds steps 3-7; do not add `dateInterval WEEK`
-   (see Configuration). On the profit sources the completeness signal is **daily sales
+   `sum(unshipped_sales) as unshipped_sum`, `sum(ordered_product_sales) as ordered_sum`;
+   `as profit` errors `ALIAS_COLLISION`). This single export feeds steps 3-7; do not add
+   `dateInterval WEEK` (see Configuration). On the profit sources the completeness signal is **daily sales
    value, NOT row count** - rows backfill (all SKUs appear at ~full count) before the
    sales/profit values settle, so a day can pass a row-count test yet hold only a fraction
    of its real sales (observed: a day with ~1,450 rows but £143 sales vs a normal ~£8,000).
    From the daily `total_sales`: the **median daily sales**, a **full-day threshold ~60% of
    median daily sales** (relative, per-account), the **sales-complete days** (at/above
-   threshold) and **gap days** (any date below threshold, including mid-series holes).
+   threshold, or a confirmed low day) and **gap days** (every other date, including
+   mid-series holes).
    (Row count is a fine secondary sanity check, but sales value is authoritative here.)
+   **Confirmed low day.** A day below the threshold is still sales-complete when Amazon's
+   own figure confirms it: `ordered_sum` is not empty and `total_sales + unshipped_sales`
+   is at least 90% of it. Observed on one account: 23-25 Dec ran at 30-48% of median sales
+   with every order there. Counted as gaps, they left 4 of 7 days, and normalizing by those
+   4 days turned a 32% fall into a 19% rise.
    **Unshipped check (the same rule as Sales Movers).** `unshipped_sales` is not included
    in `total_sales`, and a recent day can pass the 60% test while many of its orders are
    still waiting to ship. A day whose `unshipped_sum` is more than ~10% of
@@ -184,8 +195,8 @@ sales-only snapshot use the **Weekly Sales Briefing** instead. Live from DataDoe
    `sales_tax`, `ad_spend`, `refund_cost`) through the same buckets so step 7 can read
    them.
 5. **Effective-days guard (both weeks).** For "this week" and "last week", compute
-   **effective days** = count of days present at/above the threshold. If a week has < 7
-   effective days, either normalize the comparison per effective day OR mark that week
+   **effective days** = count of sales-complete days (at/above the threshold, or confirmed
+   low). If a week has < 7 effective days, either normalize the comparison per effective day OR mark that week
    **provisional** and state how many days it reflects - never present a partial week's
    delta as a real move. If the two weeks' effective days differ materially, the raw Δ is
    an artifact; flag it. (Check BOTH weeks - an under-counted prior week distorts the Δ
@@ -308,6 +319,8 @@ the difference between a scary wrong number and a correct insight.
 - Did I fold empty-currency rows into a single-currency account (and say so), sum the
   per-SKU rows per `sku` before diffing, and count "sold in only one week" by
   `total_sales > 0`?
+- Did I keep the low days that `ordered_product_sales` confirms, instead of counting them as
+  gaps?
 - Did I compute effective days for BOTH weeks, flag mid-series gaps, and mark a partial
   week provisional rather than reporting a phantom drop?
 - Did I diff movers over full per-SKU pulls (CSV `limit 5000`, both weeks), not a top-200
@@ -337,6 +350,8 @@ the difference between a scary wrong number and a correct insight.
   fee-completeness check on the referral fee or the newest day inflates margin. A
   posted-date storage bill on the same day can make `total_fees` look complete when the
   order fees are not.
+- Counting a real low day (Christmas, a public holiday) as a gap because it is under 60% of
+  the median - check it against `ordered_product_sales` first.
 - Anchoring on a day that passes the 60% sales test while a large share of its orders is
   still unshipped - check `unshipped_sales` per day.
 - Pulling movers as a top-200 by profit per week - SKUs that went negative vanish from
