@@ -109,9 +109,9 @@ read-only: it changes nothing on Walmart.
    before any rate is read, the skill counts the days each listed SKU was **off**,
    prints them as dates, and looks at what the data says about its stock and its
    listing. Four warnings from the data:
-   - A single day without a visit is not proof. SKUs with more than 100 visits a day had
-     single days with no row in between, and nothing says whether those days were empty
-     or are missing. So only a run of off days makes a SKU dark or back on sale.
+   - A single day without a visit is not proof. One SKU had no row at all on single days
+     between days with more than 100 visits, and nothing says whether those days were
+     empty or are missing. So only a run of off days makes a SKU dark or back on sale.
    - Walmart's `out_of_stock_date` is not the day sales stopped: one best seller had
      its last order two weeks before that date, and other offers kept selling for
      weeks after it. It is printed as Walmart's date, next to the last order day.
