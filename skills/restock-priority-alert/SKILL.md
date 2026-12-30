@@ -84,7 +84,8 @@ product, and any SKU with new stock can fill the order. So:
     cannot separate the two: say so below the tables when products are in a deal.
   - At least 7 clean days are needed. Fewer: no adjusted quantity; write "only {n}
     clean days" and that the units to ship are a minimum (the product was out of stock)
-    or an upper figure (it was in a deal), or simply uncertain when both apply.
+    or an upper figure (it was in a deal), or simply uncertain when both apply or
+    the row also waits for its inbound.
   - Fewer than 10 units on the clean days make a rough factor: print the adjusted
     quantity with "rough: {u} units on its clean days". With units in the 28 days but
     none on the clean days the adjusted quantity is 0: write "it sold only in the deal"
@@ -108,7 +109,8 @@ Amazon. Take it from the user; default 30.
 
 **Cover** = (stock + inbound) / 30-day pace, in days. **Gap** = `L` - cover: the days
 without stock before a shipment sent today can be sold. **Units at risk** = 30-day pace x
-gap: the sales lost in the gap. Decide the bucket in whole numbers, so that a cover of
+gap: the sales lost in the gap. No shipment brings them back, so they are never part of
+the units to ship (framework 4). Decide the bucket in whole numbers, so that a cover of
 exactly `L` does not fall on the wrong side: cover is under `L` when 30 x (stock +
 inbound) < `L` x 30-day units. Print days as whole days, rounded down.
 
@@ -122,9 +124,10 @@ inbound) < `L` x 30-day units. Print days as whole days, rounded down.
 4. **Covered** - everything else. Not listed.
 
 Order: out now by units to ship, largest first (a product whose inbound already covers
-it needs no new shipment and goes last); the second bucket by units at risk, largest
-first; ship soon by 30-day units, largest first. Break a tie by 30-day units, then by
-ASIN. List at most 10 products in each of the first two buckets and 5 in the third
+it needs no new shipment and goes last; when part of that inbound has not shipped yet,
+the line under the list counts it and names the 5 largest sellers); the second bucket by
+units at risk, largest first; ship soon by 30-day units, largest first. Break a tie by
+30-day units, then by ASIN. List at most 10 products in each of the first two buckets and 5 in the third
 (more when the user asks). Print for every bucket how many products it holds, the units
 they shipped in 30 days and the units to ship for all of them together, so that the rows
 not listed are still counted; for out now, also how many need no new shipment. Say so
@@ -133,17 +136,34 @@ least": products that Amazon puts above twice the lead time are not checked.
 
 Inbound counts as stock although it is not on the shelf yet. When a listed product of
 the second or third list has stock for fewer than 7 days and inbound on top, write "on
-hand for {d} days - check when the inbound lands".
+hand for {d} days - check when the inbound lands". On an out-now row with shipped
+inbound and units to ship above 0, write "check when the inbound lands" (framework 4).
 
 ### 4. How many
 
-- **Units to ship** = 30-day pace x (`L` + `C`) - stock - inbound, rounded up, never
-  below 0. `C` is the cover you want left when the shipment lands; default 30 days, the
-  user may change it. Print the formula once with the user's numbers.
+- **Units to ship** = 30-day pace x `C` - stock left when the shipment lands - inbound
+  not shipped yet, rounded up, never below 0. `C` is the cover in days you want from the
+  day the shipment lands; default 30 days, the user may change it. Print the formula
+  once with the user's numbers.
+  - **Stock left when the shipment lands** = stock + shipped inbound - 30-day pace x `L`,
+    never below 0. **Shipped inbound** = inbound - `inbound_working`: in transit or being
+    received.
+  - It is the quantity for a shipment sent today. In the ship-soon list, each day of
+    waiting up to the ship-by date adds up to one day of sales.
+  - A product whose stock and shipped inbound run out before the shipment lands sells
+    nothing in the gap. Nothing is left on the day the shipment lands, so it needs
+    pace x `C`, less the inbound not shipped yet. Do not size it with
+    pace x (`L` + `C`) - stock - inbound: that adds the units at risk to the shipment,
+    and a product with nothing on hand would get `L` + `C` days of stock.
+  - In code, multiply before you divide (31 / 30 x 30 comes out just above 31 and rounds
+    up to 32): `left30` = 30 x (stock + shipped inbound) - 30-day units x `L`, never
+    below 0; units to ship = (30-day units x `C` - `left30`) / 30, rounded up, minus the
+    inbound not shipped yet, never below 0.
 - **Adjusted quantity** = the same formula at the 30-day pace x the clean factor
-  (framework 2), rounded up, never below 0. The note gives the reason and the factor,
-  so that the number can be checked: "nothing available on {z} days: x{f} of the 30-day
-  pace on its {n} clean days", "in a deal until {date}: x{f} ...", or both reasons.
+  (framework 2), for the sales until the shipment lands as well as for the cover after
+  it, rounded up, never below 0. The note gives the reason and the factor, so that the
+  number can be checked: "nothing available on {z} days: x{f} of the 30-day pace on its
+  {n} clean days", "in a deal until {date}: x{f} ...", or both reasons.
   The days without stock in the note are those inside the 28 comparison days. Where a
   row has an adjusted quantity, plan on it - except an adjusted 0 with "it sold only in
   the deal", which is the seller's call. When the cover at the adjusted pace puts the
@@ -157,9 +177,20 @@ hand for {d} days - check when the inbound lands".
   own forecast. Below the tables, tell the user to check a product's forecast in Seller
   Central before shipping the larger number where the two are far apart. A
   recommendation made before an inbound shipment was created can be stale.
+- **Shipped inbound counts as if it were on the shelf today**: the table holds no
+  arrival date. A product that is out until the inbound lands sells nothing until then,
+  and more of the inbound is left when the new shipment lands. Its units to ship are
+  therefore the most it needs: each day without stock before the inbound lands takes up
+  to one day of sales off them. The note "check when the inbound lands" marks these rows.
 - **Inbound that has not shipped.** `inbound_working` counts units in a shipment plan
-  that has not left yet. They are part of inbound; print "of which {n} not shipped yet"
-  when it is above 0, because they will arrive later than the rest.
+  that has not left yet. A plan that leaves today lands together with the new shipment:
+  it cannot be sold before that day, and it is part of what the product needs from that
+  day on. So it is not in the stock left, and it comes off the units to ship. When it is
+  above 0, print "{n} inbound not shipped yet - send these first, on top of the units to
+  ship". The cover, the gap, the bucket and the ship-by date still count these
+  units as inbound: a row that carries the note holds only when the plan leaves now, and
+  a product covered only by such a plan is not listed. Say how many of these there are
+  (step 5).
 
 ### 5. Promotions on the listed products
 
@@ -307,7 +338,7 @@ then switches the condition filter off).
      the list is ranked by units to ship, and a product further down with nothing
      inbound can need more than one near the top whose inbound covers it. A product not
      read ships at most the last row's `sold30` in 30 days, so it needs at most that x
-     (`L` + `C`) / 30. The top 10 are final when the 10th of them needs at least that
+     `C` / 30. The top 10 are final when the 10th of them needs at least that
      much; if not, read the next page (`skip: 200`), up to 3 pages, and after that say
      that products with a larger need may be missing.
    - **Are the count and the totals complete?** No - not while a page came back full,
@@ -322,8 +353,10 @@ then switches the condition filter off).
    `having` `avail > 0`, `sold30 > 0` and `amz_days <` 2 x `L`; ordered by `sold30`
    descending, `limit: 200`. These are the products Amazon puts under twice the lead
    time, largest sellers first. Work out the cover of each row at the 30-day pace and
-   sort it into bucket 2, bucket 3 or covered (framework 3); add up each bucket's
-   products, 30-day units and units to ship. These two buckets are always "at least"
+   sort it into bucket 2, bucket 3 or covered (framework 3); work out its units to ship
+   (framework 4) and add up each bucket's products, 30-day units and units to ship.
+   Count the covered products whose cover falls under `L` without `inbound_planned`: the
+   last line of the report names their number. These two buckets are always "at least"
    (the pre-selection is Amazon's, and 200 rows can cut it): name the 30-day units of
    the last row when the page is full. The units at risk of a product not read are at
    most the last row's `sold30` x `L` / 30: the top 10 of bucket 2 are final when the
@@ -391,36 +424,40 @@ Start with the snapshot date, the source, and the lead time and cover used.
 ```
 Restock Priority - {seller} ({marketplace}) - snapshot {date}{, {n} days old}
 Source: FBA Inventory Health | FBA Restock Recommendations (fallback - {reason})
-Lead time {L} days, cover after arrival {C} days: units to ship = 30-day pace x {L + C} days - stock - inbound.
+Lead time {L} days, cover after arrival {C} days: units to ship = 30-day pace x {C} days - stock left when the shipment lands - inbound not shipped yet.
+Stock left when the shipment lands = stock + shipped inbound - 30-day pace x {L} days, never below 0. The units are for a shipment sent today.
 {x} products are out of stock and were selling. At least {y} more run out before a shipment sent today can be sold ({today + L}). At least {z} more need a shipment within 14 days.
 The first two lists are urgent: no stock today, or none left before a shipment sent today can be sold. The third list has a ship-by date per product.
 {k} of the {m} listed products are or were in a deal in the last 30 days that sold units and is over before {today + L}: their 30-day sales hold the deal. Plan on the adjusted quantity where a row has one. The second and third list and their totals run high while such deals are inside the 30 days: the products not listed were not checked for them.
 
 OUT NOW - no stock on any SKU: {x} products{ ({r} of them read)}, {at least }{u} units shipped in 30 days, {at least }{s} units to ship together; {n} of them need no new shipment (inbound or units in transfer cover them){. Most of them ship under 5 units a month ({k} of {x})}
   product ({asin})   30-day units   on the way                                           units to ship   adjusted   Amazon's qty   ship to SKU   notes
-  {name}             {n}            {nothing | {n} inbound{ + {n} in transfer}, covers {d} days}   {n}     {n | -}    {n}            {sku}         {nothing available on {z} days: x{f} of the 30-day pace on its {n} clean days | in a deal until {date} while out of stock | only {n} clean days - the units to ship are {a minimum | an upper figure | uncertain} | rough: {u} units on its clean days | it sold only in the deal - your call | no sales in the 28 comparison days - no adjusted quantity | only {n} daily snapshots in the 30 days}
+  {name}             {n}            {nothing | {n} inbound{ + {n} in transfer}, covers {d} days}   {n}     {n | -}    {n}            {sku}         {nothing available on {z} days: x{f} of the 30-day pace on its {n} clean days | in a deal until {date} while out of stock | check when the inbound lands | {n} inbound not shipped yet - send these first, on top of the units to ship | only {n} clean days - the units to ship are {a minimum | an upper figure | uncertain} | rough: {u} units on its clean days | it sold only in the deal - your call | no sales in the 28 comparison days - no adjusted quantity | only {n} daily snapshots in the 30 days}
   ...
   {+ {k} more products}
+  {{j} of the products that need no new shipment have inbound that has not shipped yet - send it first: {asin} ({n} units in the plan, {n} sold in 30 days), ... {the 5 with the most sales}}
 
 RUNS OUT BEFORE A NEW SHIPMENT ARRIVES - cover under {L} days: at least {y} products, {u} units shipped in 30 days, about {s} units to ship together
   product ({asin})   stock + inbound   30-day units   cover   units at risk   units to ship   adjusted   Amazon's qty   ship to SKU   notes
-  {name}             {n} + {n}         {n}            {d} d   {n}             {n}             {n | -}    {n}            {sku}         {{in | was in} a deal until {date}{, {d} more days at the deal's pace}: x{f} of the 30-day pace on its {n} clean days | nothing available on {z} days: x{f} ... | at that pace the cover is {d} days: {ship soon, by {date} | covered for now - the adjusted quantity can wait} | a deal starts on {date} - it will sell faster than the pace | selling faster this week | of which {n} inbound not shipped yet | on hand for {d} days - check when the inbound lands}
+  {name}             {n} + {n}         {n}            {d} d   {n}             {n}             {n | -}    {n}            {sku}         {{in | was in} a deal until {date}{, {d} more days at the deal's pace}: x{f} of the 30-day pace on its {n} clean days | nothing available on {z} days: x{f} ... | at that pace the cover is {d} days: {ship soon, by {date} | covered for now - the adjusted quantity can wait} | a deal starts on {date} - it will sell faster than the pace | selling faster this week | {n} inbound not shipped yet - send these first, on top of the units to ship | on hand for {d} days - check when the inbound lands}
   ...
   {+ {k} more products}
 
-SHIP SOON - cover {L} to {L + 14} days: at least {z} products, {u} units shipped in 30 days, about {s} units to ship together
+SHIP SOON - cover {L} to {L + 14} days: at least {z} products, {u} units shipped in 30 days, about {s} units to ship together if they leave today; each day you wait adds up to one day of sales
   product ({asin})   stock + inbound   30-day units   cover   ship by   units to ship   adjusted   Amazon's qty   ship to SKU   notes
   {name}             {n} + {n}         {n}            {d} d   {date}    {n}             {n | -}    {n}            {sku}         {as above}
   ...
   {+ {k} more products}
 
 Adjusted = the same formula at the pace of the product's clean days (days with stock, outside a deal that is over before the shipment lands); the note gives the factor, and "rough" means it rests on fewer than 10 units. Where a row has an adjusted quantity, plan on it (an adjusted 0 for a product that sold only in its deal is your call); a note "covered for now" or "ship soon" replaces the row's list and date. Totals use the 30-day pace and do not hold the adjustments.{ For products in a deal the clean days lie before it: a seasonal rise or fall since then is inside the factor.}
+{"Check when the inbound lands": shipped inbound counts as if it were on the shelf today. Each day without stock before it lands takes up to one day of sales off the units to ship.}
 Amazon's qty is Amazon's own forecast for the selling SKU: where it is far from the quantity to plan on, check the product's forecast in Seller Central before shipping the larger number.
-Checked: {every product that is out of stock | the {r} out-of-stock products with the most sales, of {x}}, and the {n} best sellers that Amazon puts under {2L} days of supply{ (cut at 200; the last one shipped {n} units in 30 days)}. Products that Amazon puts above {2L} days are not checked, so the second and third list are "at least". Used-condition SKUs left out.
+Checked: {every product that is out of stock | the {r} out-of-stock products with the most sales, of {x}}, and the {n} best sellers that Amazon puts under {2L} days of supply{ (cut at 200; the last one shipped {n} units in 30 days)}. Products that Amazon puts above {2L} days are not checked, so the second and third list are "at least".{ Cover counts inbound that has not shipped yet: {q} of the products read are covered only by such a plan and are not listed - they run out if it does not leave now.} Used-condition SKUs left out.
 ```
 
 Leave out a bucket that is empty with one line ("No product is out of stock"). Print the
-deal line under the header only when a listed product is in such a deal. No token-cost
+deal line under the header only when a listed product is in such a deal, and the line on
+the inbound below the tables only when a listed row carries that note. No token-cost
 lines.
 
 ## Scheduled runs
@@ -437,26 +474,34 @@ Lead time 30 days, cover 30 days.
 - Product A has three SKUs. Two are at zero and Amazon recommends 3,500 units on one of
   them. The third holds 4,000 units and ships 2,400 a month. Added up, the product has
   50 days of cover: **covered**, not listed, and the 3,500 is not a quantity to ship.
-- Product B: no stock on any SKU, 240 units shipped in 30 days, 300 inbound. **Out
-  now**; the inbound covers 37 days. Units to ship: 8 x 60 - 300 = 180. Its selling SKU
-  had nothing available on 6 of the 28 days, so 22 days are clean. The daily sales show
-  220 units on those 22 days (10 a day) and 224 on all 28 (8 a day): clean factor 1.25,
-  adjusted quantity 8 x 1.25 x 60 - 300 = 300. Amazon shows 0, because it counts the
-  inbound.
+- Product B: no stock on any SKU, 240 units shipped in 30 days, 300 inbound, all
+  shipped. **Out now**; the inbound covers 37 days. When a shipment sent today lands,
+  300 - 8 x 30 = 60 are left. Units to ship: 8 x 30 - 60 = 180. Its selling SKU had
+  nothing available on 6 of the 28 days, so 22 days are clean. The daily sales show 220
+  units on those 22 days (10 a day) and 224 on all 28 (8 a day): clean factor 1.25,
+  10 a day. Nothing is left at that pace (300 - 10 x 30 = 0): adjusted quantity
+  10 x 30 = 300. Amazon shows 0, because it counts the inbound. Note "check when the
+  inbound lands": if that takes 5 days, 5 days of sales come off, and 250 are enough.
 - Product C: 45 in stock, nothing inbound, 90 units in 30 days: cover 15 days, gap 15
-  days, 45 units at risk. Units to ship: 3 x 60 - 45 = 135; Amazon recommends 110. No
-  day without stock, no deal: no adjusted quantity.
+  days, 45 units at risk. Nothing is left when the shipment lands. Units to ship:
+  3 x 30 = 90; the 45 units at risk are lost sales and are not added. Amazon recommends
+  110. No day without stock, no deal: no adjusted quantity.
 - Product D: 100 in stock, 150 units in 30 days: cover 20 days, 50 units at risk, units
-  to ship 5 x 60 - 100 = 200. It is in a deal that has run for 10 days, the snapshot
-  day included, and ends in 5: 8 of those days fall inside the 28-day period, and 20
-  days are clean. The daily sales show 60 units on
-  the clean days (3 a day) and 140 on all 28 (5 a day): clean factor 0.6, adjusted
-  quantity 5 x 0.6 x 60 - 100 = 80. The shipment lands after the deal: plan on 80, and
-  note "5 more days at the deal's pace". At 3 a day the 100 in stock cover 33 days:
-  "at that pace the cover is 33 days: ship soon, by {today + 3 days}".
+  to ship 5 x 30 = 150. It is in a deal that has run for 10 days, the snapshot day
+  included, and ends in 5: 8 of those days fall inside the 28-day period, and 20 days
+  are clean. The daily sales show 60 units on the clean days (3 a day) and 140 on all 28
+  (5 a day): clean factor 0.6. At 3 a day, 100 - 3 x 30 = 10 units are left when the
+  shipment lands: adjusted quantity 3 x 30 - 10 = 80. The shipment lands after the deal:
+  plan on 80, and note "5 more days at the deal's pace". At 3 a day the 100 in stock
+  cover 33 days: "at that pace the cover is 33 days: ship soon, by {today + 3 days}".
 - Product E: 200 in stock, 150 units in 30 days: cover 40 days. **Ship soon**: ship
-  within 10 days. Units to ship: 5 x 60 - 200 = 100.
+  within 10 days. 200 - 5 x 30 = 50 are left when a shipment sent today lands. Units to
+  ship: 5 x 30 - 50 = 100 when they leave today; on day 10 nothing would be left, and it
+  takes 150.
 - Product F: no stock, 2 units in 30 days. It is counted in the bucket line, not listed.
+- Product G: no stock, 90 units in 30 days, 60 inbound in a plan that has not left. The
+  60 land together with the new shipment: units to ship 3 x 30 - 60 = 30, with the note
+  "60 inbound not shipped yet - send these first, on top of the units to ship".
 
 ## Quality self-check
 
@@ -490,6 +535,10 @@ Lead time 30 days, cover 30 days.
 - Did I decide the buckets in whole numbers, so that a cover of exactly the lead time is
   "ship soon"?
 - Did I use the user's lead time in the buckets, the ship-by date and the quantity?
+- Does a product with nothing left when the shipment lands get pace x `C`, less the
+  inbound not shipped yet, with no units at risk added?
+- Did I take the inbound not shipped yet off the units to ship, say so in the row, and
+  mark the out-now rows that wait for shipped inbound?
 - Does every adjusted quantity carry its reason and its factor, and a "rough" mark
   where the clean days hold fewer than 10 units?
 - Is every export grouped, with no whole-snapshot pull?
@@ -504,6 +553,11 @@ Lead time 30 days, cover 30 days.
 - Reporting "nothing to restock" because the table came back empty.
 - Listing the products with the shortest cover first: a product with one unit left that
   sells five a month then hides the one that sells 300.
+- Sizing a product that runs out before the shipment lands with pace x (lead time +
+  cover) - stock - inbound: it sells nothing in the gap, so that ships the lost sales on
+  top and overstocks the products at the top of the list.
+- Counting a shipment plan that has not left as stock for the days before the new
+  shipment lands: both land together.
 - Showing ten rows and no total: the seller asked how much to ship, not for a sample.
 - Printing rows at one pace and totals at another: the seller cannot add them up.
 - Putting an out-of-stock product whose inbound already covers it on top of the list.
@@ -534,6 +588,11 @@ Lead time 30 days, cover 30 days.
   is a removal question, not a restock one: it is not listed here.
 - One lead time is applied to every product. Ask for it; products from different
   suppliers can need separate runs.
+- The units to ship assume that a shipment sent today and every plan that has not left
+  land after `L` days, and that shipped inbound can be sold today. The table holds no
+  arrival dates.
+- The cover counts a plan that has not left as inbound. A product that is covered only by
+  such a plan is counted in the last line of the report, not listed.
 - The pre-selection follows Amazon's days of supply: a product that Amazon puts above
   twice the lead time, or gives no value, is not checked.
 - Daily sales count order lines that have shipped, by the day of the order, while the
