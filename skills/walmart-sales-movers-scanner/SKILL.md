@@ -74,8 +74,8 @@ read-only: it changes nothing on Walmart.
    totals of two periods. A deal week or a three-day spike inside one period moves them
    as much as a change that lasted: on one account a deal week in the prior period
    evened out the visits, and a SKU whose daily orders had tripled read as
-   "conversion". So the cause says when a period was uneven, and the report prints the
-   orders a day outside the spike.
+   "conversion". So the cause says when a period was uneven, and every listed SKU gets
+   its orders week by week, which show a spike, a step or a fade that two totals hide.
 5. **Traffic is not always readable.** Three things break it, and each has a check:
    - On one account the report had no row for a day on which a SKU was visited and not
      ordered: its rows were days with an order, a cancellation or a refund. The visits
@@ -116,8 +116,8 @@ read-only: it changes nothing on Walmart.
      its last order two weeks before that date, and other offers kept selling for
      weeks after it. It is printed as Walmart's date, next to the last order day.
    - The last order day can be a stray order: one item stopped selling every day and
-     then had single orders a week later. The off days, printed as ranges, show the
-     stop; the last order alone hides it.
+     then had single orders a week later, and on another the stray orders were all
+     cancelled. So the report prints the day the regular sales ended.
    - An item can go dark and come back with nothing in the data to say why: published,
      in stock, no out-of-stock date, and Walmart's own count reads 7 of 7 days in
      stock. That is reported as "went dark - cause unknown", with the days.
@@ -139,8 +139,9 @@ read-only: it changes nothing on Walmart.
     weekdays: a SKU listed since then has no last-year figure, and a retired one still
     counts in the sum. On one account net sales fell by more than half between the week
     before Christmas and Christmas week, on nearly every SKU, and the last-year figures
-    fell by the same share. That is the season, and the report says so before it lists
-    a single SKU.
+    fell by the same share. That points to the season, and
+    the report prints both figures before it lists a single SKU. About a SKU it says only
+    that it moved with the catalog.
 12. **Small numbers are not split.** Two orders on one visit is a conversion of 200%. A
     SKU with fewer than 10 orders in each of the two periods gets its move and its
     orders, and no lever.
@@ -159,11 +160,11 @@ is the cause.
 | 2 | `stopped selling - {why}` | orders in the prior period, none in the recent one |
 | 3 | `new item` or `back on sale` | no order in the prior period, orders in the recent one |
 | 4 | `went dark - {why}` | a decliner with more off days in the recent period, by the off-day threshold or more, and a run of off days there at least that long |
-| 5 | `back on sale` | a gainer with more off days in the prior period, by the off-day threshold or more, and a run of off days there at least that long |
+| 5 | `back on sale` | a gainer with 10 or more orders in the recent period and more off days in the prior one, by the off-day threshold or more, and a run of off days there at least that long |
 | 6 | `{more or fewer} refunds`, `{more or fewer} cancellations`, or `{more or fewer} refunds or cancellations on the order day` | that part leads the move (rule 3) |
 | 7 | `too few orders to say` | orders lead, fewer than 10 orders in each period |
 | 8 | `cause unknown` | orders lead and the orders of a period carry no value or no units, so no lever can be computed |
-| 9 | `mixed` | the main lever is under half of the move in orders |
+| 9 | `mixed` | the main lever is under half of the move in orders, and traffic and conversion are not both 40% or more of it |
 | 10 | `Buy Box` | the main lever is conversion (or orders) and the win rate inside the two periods moved by 10 points or more, in the direction of the move |
 | 11 | `price` | the main lever is sales per unit and the unit price in the order lines moved by 1% or more, in the direction of the move |
 | 12 | `traffic`, `conversion`, `traffic and conversion`, `orders`, `units per order`, `sales per unit (not the item price)`, `sales per unit (unit price not available)` | the main lever, when neither 10 nor 11 holds |
@@ -175,9 +176,13 @@ holds for the SKU.
 `{why}` in causes 2 and 4 is the first of these that holds:
 
 - `no longer in the catalog` - no row in the catalog;
-- `unpublished` - the catalog says so now;
-- `out of stock` - the catalog says so now, or a snapshot day inside the recent period
-  shows 0 units;
+- `unpublished` - the catalog says so now. When the SKU is dark at the
+  end and `unpublished_date` is 2 or more days after the day it is dark since, the
+  unpublishing did not stop the sales: the reason is then
+  `cause unknown, unpublished {k} days after it stopped`;
+- `out of stock` - a snapshot day inside the recent period shows 0 units, or the catalog
+  says so now and the recent period has no snapshot day. When all its snapshot days show
+  units, the stock-out came later and is not the reason;
 - `out of stock by Walmart's count` - Walmart counts 3 or fewer of the last 7 days in
   stock, while the catalog reads in stock now. Its count can read 0 with a unit on
   hand, so the cause names the source;
@@ -207,9 +212,12 @@ unpublished", "went dark - cause unknown".
   - A table with `requiresDatePeriod: true` takes the days as top-level `from` and `to`
     (`YYYY-MM-DD`, both inclusive), never as a filter.
   - The response of `exports_create` already carries `status` and `rowCount`. An export
-    can come back `PENDING` for up to about three minutes: poll `exports_get`, do not
-    resend. Read a finished export with `exports_raw_download` (inline) or
-    `exports_raw_url_get` (a link, valid for five minutes) and parse it from a file.
+    can come back `PENDING`, mostly for under three minutes: poll `exports_get`. Still
+    `PENDING` after five minutes: send the same request once more and use the one that
+    finishes first (one export hung for 13 minutes and the resend took seconds). When
+    that one hangs too, go on without it and say what is missing. Read a finished export
+    with `exports_raw_download` (inline) or `exports_raw_url_get` (a link, valid for
+    five minutes) and parse it from a file.
   - An export with 0 rows is an empty file with no header line (CSV) or `[]` (JSON):
     take the row count from `rowCount`. An aggregated export with no `groupBy` always
     returns one row, with 0 in a count that matched nothing.
@@ -226,20 +234,20 @@ unpublished", "went dark - cause unknown".
   `YYYY-MM-DD`, a day inside a list of days as `MM-DD`, and a time as `YYYY-MM-DD HH:MM
   UTC`.
 - Periods: both have the same number of days, `n`. Default `n` = 7. The **recent
-  period** is the `n` days ending on `last_day`; the **prior period** is the `n` days
-  right before it. The user can ask for another length (14, 28) or name another prior
-  period of the same length inside the history, such as the same days 364 days earlier.
-  Use a multiple of 7 unless the user asks otherwise, so both periods hold the same
-  weekdays. A month-over-month question is answered with 28 days against the 28 before.
-  "Last week" is answered with the 7 days ending on `last_day`, which is not always a
-  calendar week: the header prints the days. For another length in the same
+  period** is the `n` days ending on `last_day`; the **prior period** is always the `n`
+  days right before it. The user can ask for another length, up to 84 days (the order
+  lines go back 180). Use a multiple of 7 unless the user asks otherwise, so both
+  periods hold the same weekdays. A question about the same days a year ago gets the
+  **year-ago form** at the end of the output format: the causes need two periods that
+  follow each other. A month-over-month question is answered with 28 days against the 28
+  before. "Last week" is answered with the 7 days ending on `last_day`, which is not
+  always a calendar week: the header prints the days. For another length in the same
   conversation and on the same day run the workflow again from step 4: the account, the
-  sources, `first_day` and `last_day` are known.
+  sources, `first_day` and `last_day` are known, and an export with the same arguments
+  need not be repeated.
 - **Look-back** = the 28 days before the prior period, or the days from `first_day` to
   that point when there are fewer. Under 7 days: no look-back. It is used only to find
-  SKUs that are dark, never for the move. When the two periods are not adjacent, take
-  the look-back before the recent period instead, and leave the prior period out of
-  steps 9 and 10 wherever they speak of dark SKUs.
+  SKUs that are dark and for the orders by week, never for the move.
 - Thresholds (use these words in the report):
   - **Floor** = 1% of the larger of the two periods' account net sales, and at least
     $10. A SKU is a **mover** when its net sales moved by the floor or more.
@@ -248,19 +256,21 @@ unpublished", "went dark - cause unknown".
   - **Off-day threshold** = `n` divided by 4, rounded up, and at least 2 (2 days for a
     week, 7 for 28 days).
   - **Dark at the end**: an **active day** is a day that is not an off day. The
-    **regular sales end** on the latest active day D for which at least 5 of the 7 days
-    ending on D are active. A SKU is dark at the end when it has such a day, its last 3
-    days are all off, and at least three quarters of the days after D are off. It is
-    **dark since** the day after D. The active days after D are **stray days**: they are
-    printed and do not end the dark stretch.
+    **regular sales end** on the latest active day D that follows an active day and for
+    which at least 4 of the 7 days ending on D are active. A SKU is dark at the end when
+    it has such a day, its last 3 days are all off, and at least three quarters of the
+    days after D are off. It is **dark since** the day after D. The active days after D
+    are **stray days**: they are printed and do not end the dark stretch. A stray order
+    can be one that was cancelled.
   - **Too few orders** = fewer than 10 authorized orders in each of the two periods.
     With 10 or more in one of them the levers are computed.
   - **Visits not usable** for a SKU = no visits in a period, or fewer than 1 or more
-    than 3 page views per visit in a period.
+    than 3 page views per visit in a period, or page views per visit that differ between
+    the two periods by a factor of 1.5 or more.
   - **Main lever** = the lever with the largest dollar value in the direction of the
     move in orders. It names the cause when it is at least 50% of that move; under 50%
     the cause is `mixed`. When traffic and conversion are both 40% or more of the move,
-    the cause names both, the larger first.
+    the cause names both, the larger first, also when neither reaches 50%.
   - **Taken off the order day** = `placed` is 10% or more under the order-line value in
     a period. Tested for the account, and for a SKU only in a period with 10 or more
     orders.
@@ -268,7 +278,9 @@ unpublished", "went dark - cause unknown".
     even number of days, the mean of the two middle days) has 5 orders or more, and
     the **spike days** - the days with more than twice the orders of the median day -
     are no more than a third of the period's days (rounded up) and hold more than half
-    of the period's orders.
+    of the period's orders. Not uneven: a prior period whose first day is a spike day,
+    when the 7 days before it also had on average more than twice the orders of the
+    median day. That is a high level that ended, not a spike.
   - Buy Box: a move of 10 points or more in the average win rate. Price: a move of 1%
     or more in the unit price.
   - Sales data whose `last_day` is 5 or more days before today is **stale**: say it
@@ -319,8 +331,9 @@ unpublished", "went dark - cause unknown".
     sum of `item_price_value` divided by the sum of `quantity`. The **order-line
     value** is `item_price_value` plus `item_shipping_price_value`: on one account it
     equalled `authorized_sales_value` to the cent in every week without refunds, on
-    another it stayed within about 3%. A line keeps its value when it is refunded or
-    cancelled later.
+    another the two stayed within about 3% for the account and 10% for a SKU, in both
+    directions. A line keeps its value when it is refunded or cancelled later, and lines
+    cancelled before Walmart counted the order are in it too.
   - `walmart_listings` - the catalog, one row per SKU, the state now, read four times
     a day. `sku`, `product_name`, `published_status` (`PUBLISHED`, `UNPUBLISHED` seen),
     `lifecycle_status` (`ACTIVE`, `RETIRED`, `ARCHIVED` seen; the last two are an offer
@@ -382,8 +395,8 @@ unpublished", "went dark - cause unknown".
    the two aliases, JSON, `limit 1`. No `last_day`: the table holds no day for this
    account - say so and stop.
 4. **Set the periods.** Recent period = `last_day` minus (`n` - 1) days up to
-   `last_day`. Prior period = the `n` days right before it, unless the user named
-   another. Then check:
+   `last_day`. Prior period = the `n` days right before it. Then
+   check:
    - **Lag** = today minus `last_day`, in days. 5 or more: the sales data is stale -
      lead the report with it (Configuration, thresholds).
    - The prior period starts before `first_day`: lower `n` to the largest multiple of
@@ -398,19 +411,22 @@ unpublished", "went dark - cause unknown".
    `limit 1`. Above 0: **traffic is readable**. 0: the account's report has no row for
    a day with visits and no order - traffic and conversion are not split for any SKU
    (rule 5), and the report says so.
-6. **Days with data.** `exports_create` on `walmart_item_performance`, same `from` and
-   `to` (two exports when the periods are not adjacent), `groupBy [date]`, aggregations
-   `count(sku)` as `sku_rows` and `sum(gmv_value)` as `net`, `columns` = `date` and the
-   two aliases, CSV, `orderByColumn date`. A day with no row is missing from the file.
-   Count the days with a row in each period and list the days without one. The sums of
-   `net` per period must equal the account's net sales of step 7; when they do not,
-   say so and go on with step 7. How to read a day without a row:
+6. **Days with data.** `exports_create` on `walmart_item_performance`, `from` = the first
+   day of the look-back, `to` = the last day of the recent period, `groupBy [date]`,
+   aggregations `count(sku)` as `sku_rows`, `sum(gmv_value)` as `net` and
+   `sum(authorized_orders)` as `orders`, `columns` = `date` and the three aliases, CSV,
+   `orderByColumn date`. A day with no row is missing from the file. Count the days with
+   a row in each period and list the days without one. The sums of `net` per period must
+   equal the account's net sales of step 7; when they do not, say so and go on with step
+   7. **By week** = the sums of 7 days each, counted back from `last_day`, the last 12
+   weeks at most, whole weeks only: of `net` for the account here, of the orders per SKU
+   in step 10. How to read a day without a row:
    - Traffic is readable: not one SKU had a visit that day. That is a day missing
      from the data, not a quiet day: name the days and mark the comparison
      **provisional**.
-   - Traffic is not readable: it is a day with no order, cancellation or refund. On
-     such an account a missing day and a quiet day look the same: print the days and
-     say so.
+   - Traffic is not readable: the account export of step 14 tells. No order line on
+     that day: it was a quiet day, print it as such. Order lines on it: the day is
+     missing from the sales data, the comparison is **provisional**.
 7. **Totals per SKU.** Two exports on `walmart_item_performance`, one per period
    (`from` and `to` = the period), `groupBy [sku]`, aggregations `sum(gmv_value)` as
    `net`, `sum(authorized_sales_value)` as `placed`, `sum(cancelled_sales_value)` as
@@ -450,11 +466,10 @@ unpublished", "went dark - cause unknown".
    `last_day`. Step 10 tests the candidates.
 10. **Daily rows** of the listed SKUs and the candidates. `exports_create` on
     `walmart_item_performance`, `from` = the first day of the look-back (of the prior
-    period when there is none), `to` = the last day of the recent period (two exports
-    when the periods are not adjacent), filter `sku in` those SKUs, columns `date`,
-    `sku`, `product_name`, `authorized_orders`, `total_product_visits`, CSV, `limit
-    5000`, `orderByColumn date`. More than 5,000 rows expected (SKUs times days): split
-    the SKUs over several exports. Per SKU:
+    period when there is none), `to` = the last day of the recent period, filter `sku
+    in` those SKUs, columns `date`, `sku`, `product_name`, `authorized_orders`,
+    `total_product_visits`, CSV, `limit 5000`, `orderByColumn date`. More than 5,000
+    rows expected (SKUs times days): split the SKUs over several exports. Per SKU:
     - **order days** = the days with `authorized_orders` above 0. The **last order** is
       the latest of them in these rows.
     - **off days**, per period. When traffic is readable: the days with no row, or with
@@ -463,15 +478,17 @@ unpublished", "went dark - cause unknown".
       run of off days in a row, per period.
     - **dark at the end**, **dark since** and the **stray days** (Configuration,
       thresholds), over all these rows. When traffic is not readable this holds only
-      if, in addition, `{why}` is not `cause unknown`.
+      if, in addition, `{why}` is not `cause unknown`: decide it after step 13.
+    - the orders **by week** (step 6).
     - **visited and not ordered**, only when traffic is readable and the SKU has 10 or
       more orders in the prior period: the last 2 or more days of the recent period,
       counted back from `last_day`, that each have visits and no order.
     - **uneven period** (Configuration, thresholds), per period. A day without a row
       counts as a day with 0 orders, in the median too. It is printed only for a SKU
       whose levers are computed in step 15.
-    The candidates that are dark at the end go into the section "Dark at the end, not on
-    the lists", the largest sales pace first. The other candidates are dropped.
+    The candidates that are dark at the end by their days go on to steps 12 and 13 with
+    the listed SKUs, and into the section "Dark at the end, not on the lists", the
+    largest sales pace first. The other candidates are dropped.
 11. **Earlier orders of the SKUs that started** (only when a listed SKU has no order in
     the prior period and orders in the recent one, and the prior period starts after
     `first_day`). `exports_create` on `walmart_item_performance`, `from` = the later of
@@ -480,7 +497,7 @@ unpublished", "went dark - cause unknown".
     in` those SKUs - `groupBy [sku]`, aggregation `max(date)` as `last_order_before`,
     `columns` = `sku` and the alias, CSV. A SKU with a row is **back on sale**; a SKU
     without one is a **new item** as far as that look-back goes.
-12. **The catalog now**, for the listed SKUs and the section of step 10. Three exports
+12. **The catalog now**, for the listed SKUs and the dark candidates. Three exports
     with the filter `sku in` those SKUs and the columns from Configuration:
     `walmart_listings`, `walmart_wfs_inventory` and `walmart_unpublished_items`. Per
     SKU the **state now** is, in this order: `no longer in the catalog` (no row in
@@ -511,7 +528,7 @@ unpublished", "went dark - cause unknown".
     - the account: no filter, `groupBy [date]`, `columns` = `date` and the two aliases;
     - the listed SKUs: `sku in` them, `groupBy [date, sku]`, and `sum(quantity)` as
       `qty` too, `columns` = `date`, `sku` and the three aliases. Per SKU and period:
-      the unit price, and the lowest and the highest unit price of a single day.
+      the units, the unit price, and the lowest and the highest unit price of a day.
 
     Per period, for the account and for each listed SKU, the **order-line value** is the
     sum of `items_value` and `shipping_value`. When `placed` is 10% or more under it in
@@ -522,8 +539,7 @@ unpublished", "went dark - cause unknown".
       B).
 
     The two add up to the orders placed part. No order line in a period: no unit price
-    for it, and no split when the SKU had orders there. A period that starts more than 180 days before today has no
-    order lines to read.
+    for it, and no split when the SKU had orders there.
 15. **Name the cause** of every listed SKU: go down the cause table and stop at the
     first test that holds. How to run the tests:
     - **Off days** (causes 4 and 5). Both conditions of the table must hold: the
@@ -542,7 +558,8 @@ unpublished", "went dark - cause unknown".
       go on to the levers. Any other part leads: that is the cause.
     - **Levers** (causes 7 to 12), for a SKU with orders in both periods whose orders
       lead. Below, `value` is `placed`, or the order-line value when step 14 split the
-      SKU, and "the move in orders" is the move of that value. Fewer than 10 orders in
+      SKU (then `units` are the units of the order lines), and "the move in orders" is
+      the move of that value. Fewer than 10 orders in
       each period: the cause is `too few orders to say`. `value` or `units` at 0 in a
       period: `cause unknown`. Otherwise:
 
@@ -563,25 +580,26 @@ unpublished", "went dark - cause unknown".
       usable in both periods; otherwise use the one lever `orders` and say which check
       failed. The main lever is the one with the largest value in the direction of the
       move in orders.
-    - **Mixed** (cause 9): the main lever is under 50% of the move in orders. The levers
-      line shows what moved; no single lever is named.
+    - **Mixed** (cause 9): the levers line shows what moved; no single lever is named.
     - **Buy Box** (cause 10): the main lever is conversion or orders, both periods
       have an average win rate, and it moved by 10 points or more in the direction of
       the move.
     - **Price** (cause 11): the main lever is sales per unit, both periods have a unit
-      price, and it moved by 1% or more in the direction of the move. With a unit
-      price that moved by less, or the other way, the label is `sales per unit (not
-      the item price)`: the buyers paid more or less shipping, or Walmart took a small
-      part of refunds off the order day. With no unit price in a period the label is
+      price, and it moved by 1% or more in the direction of the move. With a unit price
+      that moved by less, or the other way, the label is `sales per unit (not the item
+      price)`: the buyers paid more or less shipping, or Walmart took refunds under the
+      10% of step 14 off the order day. With no unit price in a period the label is
       `sales per unit (unit price not available)`.
-16. **Similar names.** For every listed decliner with cause 2 or 4, compare its name
-    with the name of every listed gainer. Turn a name into words: split it on spaces,
-    strip from each piece every character that is not a letter or a digit, drop the
-    empty pieces, lower-case the rest. Two names are similar when their first six words
-    are equal; a name with fewer than six words has no similar names. This is a name
-    match and nothing more: it finds a SKU that replaced another and it also finds
-    another size of the same product. Decliners with other causes are not compared: a
-    drift between two variants on sale is not a replacement.
+16. **Similar names.** Compare the name of every listed decliner with cause 2 or 4 with
+    the name of every listed gainer, and the name of every SKU of the dark section with
+    every listed SKU that has orders in the recent period and is not dark at the end.
+    Turn a name into words: split it on spaces, strip from each piece every character
+    that is not a letter or a digit, drop the empty pieces, lower-case the rest. Two
+    names are similar when their first six words are equal; a name with fewer than six
+    words has no similar names. This is a name match and nothing more: it finds a SKU
+    that replaced another and it also finds another size of the same product. Decliners
+    with other causes are not compared: a drift between two variants on sale is not a
+    replacement.
 17. **Roll up and report.** The account's move and its three parts; the last-year
     figures (`ly_net` summed per period); how many movers went each way and what share
     of the money the three largest hold; then the lists and the dark section, in the
@@ -598,19 +616,20 @@ lever or a part is a move and carries its sign.
 ```
 Walmart Sales Movers: {account} | {B first day} to {B last day} vs {A first day} to {A last day} ({n} days each)
 Sales data: {first_day} to {last_day}, {lag} days behind today{ · STALE: nothing newer than {last_day}}{ · history still loading ({p}%): days before {first_day} can still arrive}{ · periods cut to {n} days: the history starts on {first_day}}{ · the periods do not hold the same weekdays}
-Days with data: {a} of {n} in the prior period, {b} of {n} in the recent one{ · PROVISIONAL: no row at all on {days}}{ · no row on {days}: on this account that is a day with no order, cancellation or refund, and a day missing from the data would look the same}
+Days with data: {a} of {n} in the prior period, {b} of {n} in the recent one{ · PROVISIONAL: no row at all on {days}}{ · no row on {days}: no order on those days in the order lines either}
 Net sales: {net A} -> {net B} ({move}, {pct}) = orders placed {part} · cancellations {part} · refunds {part}
 {Orders placed split: ordered {part} ({lines A} -> {lines B} in the order lines) · refunds and cancellations taken off the order day {part} ({gap A} -> {gap B})}
 A year earlier, same weekdays (Walmart's figures): {ly A} -> {ly B} ({pct}){ - {season sentence}}
 Movers: {m} of {k} SKUs moved by {floor} or more: {d} down{ ({sum})}, {u} up{ ({sum})}{ · the 3 largest decliners hold {s}% of all the money lost}{ · the 3 largest gainers hold {s}% of all the money gained}
+Net sales by week, the last {w} weeks: {$}, {$}, ... {$}
 Traffic: {readable - traffic and conversion are split | not readable - this account's report has no row for a day with visits and no order, so traffic and conversion stay one lever, "orders"}
-Buy Box history: {x} snapshot days in the prior period, {y} in the recent one{ - none inside the periods: a Buy Box loss or win cannot be dated}
+Buy Box and stock history: {x} snapshot days in the prior period, {y} in the recent one{ - none in {the prior period | the recent period | both}: a Buy Box loss or win cannot be dated}
 
 DECLINERS (by money lost)
   {sku} | {product} | {net A} -> {net B} | {move} ({pct}) | cause: {cause}
     Parts: orders placed {part} · cancellations {part} · refunds {part}
     {Orders placed split: ... as in the header, for the SKU}
-    {Levers: traffic {$} (visits {a} -> {b}) · conversion {$} ({a}% -> {b}%) · units per order {$} ({a} -> {b}) · sales per unit {$} ({$a} -> {$b}) | Orders: {a} -> {b}{ - too few to split}}
+    {Levers{ of the ordered part}: traffic {$} (visits {a} -> {b}) · conversion {$} ({a}% -> {b}%) · units per order {$} ({a} -> {b}) · sales per unit {$} ({$a} -> {$b}) | Orders: {a} -> {b}{ - too few to split}}
     {evidence lines, see below}
     Next: {next}
   {+{k} more movers down, together {sum}}
@@ -621,12 +640,12 @@ GAINERS (by money gained)
 
 DARK AT THE END, NOT ON THE LISTS
   {sku} | {product} | {net A} -> {net B}{ | {net_before} in the {d} days before the prior period}
-    {the dark line, the stock line and the now line}
+    {the dark line, the now line, the stock line, the similar name line}
     Next: {next}
   {+{k} more}
 
 Under the floor: {k} SKUs down{, together {sum}} · {k} SKUs up{, together {sum}}{ · {k} SKUs with no net move}
-Catalog read {time}{ · Buy Box report read {time}}. Sales are net of the cancellations and refunds booked in the same days. A part is its effect on net sales: a plus under cancellations or refunds means fewer of them.{ Walmart's out-of-stock date and in-stock count are printed as Walmart gives them and can disagree with the order days.} No forecast.
+Catalog read {time}{ · Buy Box report read {time}}. Sales are net of the cancellations and refunds booked in the same days. A part is its effect on net sales: a plus under cancellations or refunds means fewer of them.{ On this account Walmart takes most refunds and cancellations off the day of the order.}{ Walmart's out-of-stock date and in-stock count are printed as Walmart gives them and can disagree with the order days.} No forecast.
 ```
 
 How to fill the lines:
@@ -639,10 +658,12 @@ How to fill the lines:
   largest decliners is their moves divided by the moves of all SKUs that declined,
   movers or not; print it only when more than 3 movers declined. The same for the
   gainers. The "no net move" part is printed when at least one SKU has a move of
-  exactly 0, the sentence on Walmart's date and count when a Now line is printed.
-- **Days with data.** The PROVISIONAL part is printed when traffic is readable and a
-  day has no row; the "no row on" part when traffic is not readable and a day has no
-  row.
+  exactly 0, the sentence on Walmart's date and count when a Now line is printed, the
+  one on refunds when step 14 split the account.
+- **Days with data.** The PROVISIONAL part names the days step 6 found missing, the "no
+  row on" part the quiet days of an account whose traffic is not readable.
+- **Net sales by week.** Oldest week first, whole dollars. The last week is the last 7
+  days of the recent period.
 - **Orders placed split.** In the header when step 14 split the account, under a SKU
   when it split that SKU. `{gap}` is the order-line value minus `placed` of the period.
 - **A year earlier.** Both sums 0: print "A year earlier: no figures - Walmart reports
@@ -655,21 +676,28 @@ How to fill the lines:
   one". It is more than twice: "the catalog moved the same way a year earlier, but by
   less: the season explains only a part". When either percentage is `n/a`, no
   sentence.
-- **Buy Box history.** `{x}` and `{y}` are the days with any row in the
+- **Buy Box and stock history.** `{x}` and `{y}` are the days with any row in the
   `walmart_pricing_insights` export of step 13, per period. The "none" part is printed
-  when both are 0.
-- **Levers or orders.** The levers when they were computed (causes 9 to 12), otherwise
-  the orders of the two periods, with "too few to split" for cause 7. With one `orders`
+  when either is 0.
+- **Levers or orders.** The levers when they were computed (causes 9 to 12), "of the
+  ordered part" when step 14 split the SKU, otherwise the orders of the two periods,
+  with "too few to split" for cause 7. With one `orders`
   lever the line reads "Levers: orders {$} ({a} -> {b} orders; {reason}) · units per
   order {$} ({a} -> {b}) · sales per unit {$} ({$a} -> {$b})". The reason is "traffic
-  not readable", "no visits in the {prior | recent} period" or "{x} page views per visit
-  in the {prior | recent} period" (one decimal); when both periods fail, name both.
+  not readable", "no visits in the {prior | recent} period", "{x} page views per visit in
+  the {prior | recent} period" (one decimal; name both periods when both fail) or "page
+  views per visit went from {x} to {y}".
+- **Dates in a line.** A single day is `YYYY-MM-DD`, a day inside a list `MM-DD`.
 - **Evidence lines**, in this order, each only when its condition holds:
-  - Off days, for causes 2 to 5, and on an account with readable traffic for any
+  - Orders by week, for every listed SKU: "Orders by week, the last {w} weeks: {a}, {b},
+    ... {z}", oldest first.
+  - Off days, for causes 2, 4 and 5, and on an account with readable traffic for any
     listed SKU with 2 or more off days in a row in either period: "{No visit and no
     order | No order} on {b} of {n} days ({a} of {n} before){: {days of the recent
     period}}{ · before: {days of the prior period}} · last order {date}". "No order" is
-    the form for an account whose traffic is not readable.
+    the form for an account whose traffic is not readable; there the line is also
+    printed for a SKU that has an order on half or more of the days of a period and a
+    run of off days as long as the off-day threshold.
   - Dark, for a listed SKU that is dark at the end: "Dark at the end: {no visit and no
     order | no order} since {the dark since day}{, apart from {stray days}}".
   - Visited and not ordered: "Visited and not ordered on the last {k} days ({days}):
@@ -683,45 +711,49 @@ How to fill the lines:
     and in stock: "Now: {state}{ ({lifecycle_status})}{ since {unpublished_date}
     ({unpublish_reasons})}{ · WFS: {stock_status}, {available_units} available,
     {inbound_units} inbound{, out of stock since {out_of_stock_date} (Walmart's
-    date; last order {date})}}{ · Walmart's count for 7 days up to {snapshot day}:
-    {x} in stock, {y} published}". The lifecycle part is printed when the state is
-    unpublished; the "since" part when the SKU has a row in
-    `walmart_unpublished_items`; the WFS part when it has a row in
-    `walmart_wfs_inventory`, with the out-of-stock date when that is filled and, next
-    to it, the SKU's last order of step 10 ("none in these days" when it has none);
-    Walmart's count when it has a listing quality row. On a SKU with any other cause
-    than 2 or 4 end the line with "- the state now, not the cause shown here".
-  - Stock by day, for causes 2, 4 and 5 and for any listed SKU whose state now is out
-    of stock, when the SKU has a snapshot day in either period: "Stock on the snapshot
-    days: 0 units on {b} of {y} days in the recent period ({a} of {x} before) · {u1}
-    units on {first snapshot day} -> {u2} on {last snapshot day}". A period with no
-    snapshot day prints "no snapshot day {in the recent period | before}" instead of
-    its count.
+    date{, after the last day of this data}); {regular sales ended {date} | last order
+    {date}}}}{ · Walmart's count for 7 days up to {snapshot day}: {x} in stock, {y}
+    published}". The lifecycle part is printed when the state is unpublished; the
+    "since" part when the SKU has a row in `walmart_unpublished_items`, and "not on
+    Walmart's list of the last 90 days" for an unpublished SKU without one; the WFS part
+    when it has a row in `walmart_wfs_inventory`, with the out-of-stock date when that
+    is filled. Next to that date stands the day the regular sales ended when the SKU is
+    dark at the end, otherwise its last order of step 10. Walmart's count is printed
+    when the SKU has a listing quality row. On a listed SKU with any other cause than 2
+    or 4 end the line with "- the state now, not the cause shown here".
+  - Stock by day, for causes 2, 4 and 5, for any listed SKU whose state now is out of
+    stock, and for a decliner whose main lever is orders, when the SKU has a snapshot
+    day in either period: "Stock on the snapshot days: 0 units on {b} of {y} days in the
+    recent period ({a} of {x} before) · {u1} units on {first snapshot day} -> {u2} on
+    {last snapshot day}". A period with no snapshot day prints "no snapshot day {in the
+    recent period | before}" instead of its count.
   - Started, for cause 3: "No order in the prior period · {last order before that:
     {date} | no order in the {d} days before it | no history before the prior
     period}", where `{d}` is the number of days read in step 11.
-  - Buy Box, for a SKU whose main lever is conversion or orders. Both periods have a
-    win rate: "Buy Box win rate {a}% -> {b}% ({x} and {y} days with stock)", the days
-    of step 13 for this SKU. One has: "Buy Box: win rate {a}% in the {prior | recent}
-    period ({x} days with stock), none in the {recent | prior} one · {now}". None has:
-    "Buy Box: no win rate inside the periods · {now}". `{now}` is "on {time of the Buy
-    Box report}: {holds it | does not hold it: your {$p} vs the winner's {$q} | no Buy
-    Box row} - this says nothing about the periods".
+  - Buy Box, for a SKU whose cause names conversion or orders, or whose main lever is
+    one of them. Both periods have a win rate: "Buy Box win rate {a}% -> {b}% ({x} and
+    {y} days with stock)", the days of step 13 for this SKU. One has: "Buy Box: win rate
+    {a}% in the {prior | recent} period ({x} days with stock), none in the {recent |
+    prior} one · {now}". None has: "Buy Box: no win rate inside the periods · {now}".
+    `{now}` is "on {time of the Buy Box report}: {holds it | does not hold it: your {$p}
+    vs the winner's {$q} | no Buy Box row} - this says nothing about the periods".
   - Unit price, for a listed SKU with order lines in both periods, in two cases: its
-    main lever is sales per unit; or it has 10 or more orders in each period and
-    either its unit price moved by 1% or more or, when its levers were computed, its
-    sales per unit lever is in absolute value 10% or more of the move in orders. The
-    line: "Unit price in the order lines {$a} -> {$b} ({pct}) · by day {$min} to {$max}
-    before, {$min} to {$max} now". When it moved by less than 1% add "- no price
-    change: what moved is the shipping buyers paid, or refunds taken off the order
-    day". A SKU whose main lever is sales per unit and that lacks order lines in a
-    period: "Unit price: no order lines in {the prior period | the recent period | the
-    two periods}".
+    main lever is sales per unit; or it has 10 or more orders in each period and either
+    its unit price moved by 1% or more or, when its levers were computed, its sales per
+    unit lever is in absolute value 10% or more of the move in orders. The line: "Unit
+    price in the order lines {$a} -> {$b} ({pct}) · by day {$min} to {$max} before,
+    {$min} to {$max} now". When it moved by less than 1% add "- no price change: what
+    moved is the shipping buyers paid{, or refunds taken off the order day}"; leave the
+    last part out when step 14 split the SKU or when `placed` is within 1% of the
+    order-line value in both periods. A SKU whose main lever is sales per unit and that
+    lacks order lines in a period: "Unit price: no order lines in {the prior period |
+    the recent period | the two periods}".
   - A year earlier, when the SKU's last-year sum is not 0 in at least one period: "A
     year earlier {ly A} -> {ly B}".
   - Similar names (step 16), on every SKU that has one, all of them on one line:
-    "Similar name: {sku} ({its move}), ... - together {sum}. Is one the replacement of
-    the other?". `{sum}` is the move of this SKU plus the moves of all SKUs named.
+    "Similar name: {sku} ({its move}), ... - together {sum}. A replacement, or another
+    size?". `{sum}` is the move of this SKU plus the moves of all SKUs named. In the dark
+    section leave out "together {sum}".
 - **Next** is a list of items joined with " · ". A decliner with no item prints "none", a
   gainer "none - a gain".
   1. By cause, for a decliner:
@@ -730,43 +762,55 @@ How to fill the lines:
      - with either form of `out of stock` -> "restock; for a WFS item run Walmart WFS
        Restock Priority Alert";
      - with `cause unknown` -> "find out what happened on the days it was off: the data
-       holds no publish history, and stock only on the snapshot days", and when the
-       header carries a season sentence "; the whole catalog moved {pct} in the same
-       days, so days without a visit can be the season";
+       holds no publish history{, and stock only on the snapshot days | and no stock
+       history for these days}". When the header carries a season sentence, the
+       account's net sales fell and the SKU is dark since a day of the recent period,
+       add "; the whole catalog moved {pct} in the same days, so days without a visit can
+       be the season". When it was unpublished after it stopped, add an item: "to sell it
+       again: Walmart Unpublished Items Check";
      - causes 1 and 6 -> "the reasons are in Seller Center; this skill does not read
        them";
      - `Buy Box` -> "Walmart Buy Box Win-Back";
      - `price` -> "the average price paid moved: a price change, or a deal inside one of
        the periods (see the range by day) - confirm it was meant";
-     - main lever traffic -> "search rank and ads were not checked here; for the listing
-       itself run Walmart Listing Quality Score Booster";
-     - main lever conversion -> "the offer: price, Buy Box, reviews and content - Walmart
-       Listing Quality Score Booster". When the unit price rose by 1% or more put "the
-       price went up while conversion fell: check the price first; " in front;
-     - main lever orders -> "the data cannot tell fewer visits from a lower conversion
-       here: check the listing, and of price, Buy Box and stock what the lines above
-       leave open";
+     - cause 12 with traffic as main lever -> "search rank and ads were not checked
+       here; for the listing itself run Walmart Listing Quality Score Booster";
+     - cause 12 with conversion as main lever -> "the offer: price, Buy Box, reviews and
+       content - Walmart Listing Quality Score Booster". When the unit price rose by 1%
+       or more put "the price went up while conversion fell: check the price first; " in
+       front;
+     - cause 12 with orders as main lever -> "fewer visits and a lower conversion cannot
+       be told apart here: check the listing{, the price}{, the Buy Box}{, the stock}",
+       naming of the last three only those that no line above shows as unchanged or in
+       stock;
+     - `traffic and conversion` -> both texts;
      - every other cause -> no item.
 
      For a gainer: `price` -> the same text; every other cause -> no item.
-  2. Season. When the header carries a season sentence and the SKU has cause 9 or 12,
-     moved in the direction of the account, and its `{pct}` is no more than 10 points
-     beyond the account's `{pct}`, the item of point 1 is replaced by "none - in line
-     with the season: the catalog moved {last-year pct} a year earlier and {pct} now". A
-     SKU whose `{pct}` is `n/a` keeps its own item.
+  2. With the catalog. When the season sentence is the first form ("part of this move is
+     the season") and the SKU has cause 9 or 12, no uneven period, moved in the direction
+     of the account, and its `{pct}` is no more than 10 points beyond the account's
+     `{pct}`, the item of point 1 is replaced by "none - it moved with the catalog ({pct}
+     now, {last-year pct} a year earlier)". A SKU whose `{pct}` is `n/a` keeps its own
+     item.
   3. Cause 6, when the orders placed part (the ordered part when it was split) moved
      the other way by the floor or more: "what shoppers ordered moved the other way
      ({part}): look at that first".
-  4. When the Now line ends with "the state now, not the cause shown here": "it is {out
+  4. A gainer, when `n` is 14 or more and its last 7 days had at most half the orders of
+     an average week of the rest of the recent period (10 or more a week): "the last 7
+     days had {x} orders, against {y} a week before that in the period (the account: {a}
+     against {b}) - check whether the gain is over".
+  5. When the Now line ends with "the state now, not the cause shown here": "it is {out
      of stock | unpublished} now - {the text of that state in point 1}".
-  5. When point 4 did not apply, for a SKU with causes other than 2 and 4 that has a
+  6. When point 5 did not apply, for a SKU with causes other than 2 and 4 that has a
      "Dark at the end" line, or for any SKU with a "Visited and not ordered" line:
      "check that it can be bought: stock, Buy Box, listing".
 - **Dark at the end, not on the lists.** The SKUs of step 10, 5 at most, the largest
   sales pace first, then the count of the rest. `{net_before}` is printed when there is a
   look-back. The dark line ends with " · last order {date}" here. The now line is always
   printed, without the ending about the cause. The Next is the text of `{why}` in point
-  1. No such SKU: print the heading with "none" under it.
+  1. No such SKU: print "none among the SKUs that sold since {first day of the
+  look-back}; a SKU that stopped earlier is not checked".
 - **An empty list.** "none" under the heading; when SKUs moved that way under the
   floor, "none at or above the floor".
 - **No movers** (short form): the header lines with "Movers: none - no SKU moved by
@@ -775,6 +819,29 @@ How to fill the lines:
 - **Last line.** `{time}` is the read time of step 12; the Buy Box part is printed
   when the `walmart_buybox` export has a row, with its latest `dt_updated`. When no
   SKU of the report has a catalog row, write "Catalog read: no row for these SKUs".
+
+**The year-ago form.** For "the same week a year ago", or any question that compares the
+recent period with the same days of last year. Walmart gives last year's net sales per
+SKU for the same weekdays, 364 days back, and nothing else, so this form has no causes.
+Run steps 1 to 4 (step 4 for the recent period only), the recent period's export of step
+7, step 8 with A = `ly_net` and B = `net` of that one export, and the `walmart_listings`
+export of step 12 for the names and the state now. All `ly_net` at 0: say that Walmart
+reports no sales on those days and stop.
+
+```
+Walmart Sales Movers: {account} | {B first day} to {B last day} vs the same weekdays a year earlier
+{the "Sales data" line}
+Net sales: {ly} a year earlier -> {net} ({move}, {pct})
+{the "Movers" line}
+
+DECLINERS (by money lost)
+  {sku} | {product} | {ly} -> {net} | {move} ({pct}){ | now: {state}}
+GAINERS (by money gained)
+  {sku} | {product} | {ly} -> {net} | {move} ({pct}){ | no sales in those days a year earlier}
+
+{the "Under the floor" line}
+Last year's figures are Walmart's, net of refunds and cancellations. They hold no orders, visits or prices, so this comparison names no cause. Ask for the last 7 or 28 days against the ones before to see why a SKU moved.
+```
 
 ## Worked example (illustrative)
 
@@ -831,17 +898,20 @@ nothing in either, so it is no mover. It is out of stock.
   without a row?
 - Did I look for the SKUs that are dark at the end among all SKUs, the 28 days before
   the prior period included, not only among the movers?
-- Did I print Walmart's out-of-stock date as Walmart's date, with the SKU's last order
-  day next to it?
+- Did I print Walmart's out-of-stock date as Walmart's date, with the day the regular
+  sales ended, or the last order, next to it?
+- Did I name `unpublished` or `out of stock` only when it did not come after the stop?
 - Did I name the Buy Box only with a win rate inside both periods, and print the
   state of the Buy Box report as saying nothing about the periods?
-- Did I print the last-year figures and the season sentence that fits?
+- Did I print the last-year figures and the season sentence that fits, and the orders by
+  week of every listed SKU?
 - Did I say in the cause when a period was uneven, and print the orders a day outside
   the spike?
 - Did I give no levers to a SKU with fewer than 10 orders in each period?
 - Does every cause have a figure next to it, and did I write "cause unknown" where the
   data does not say why a SKU went dark?
-- Did I give a gainer "none - a gain" instead of a fix?
+- Did I give a gainer no fix, and say when its last 7 days had lost the gain?
+- Did I answer a year-ago question with the year-ago form, without causes?
 - Did I avoid every forecast and every estimate of sales to win back?
 
 ## Common mistakes
@@ -881,7 +951,9 @@ nothing in either, so it is no mover. It is out of stock.
 - Reading a missing row as missing data in a sum. A SKU has a row only when something
   was booked for it.
 - Splitting a move of two orders into levers.
-- Sending a gainer to a fix.
+- Sending a gainer to a fix, or calling it a gain when its last week has lost it.
+- Running the causes on two periods a year apart - "new item" and "back on sale" then
+  name things that happened months ago.
 - Calling an old SKU a loss and its replacement a win without saying that the two
   names match.
 - Adding a forecast, or an estimate of what the fix is worth.
