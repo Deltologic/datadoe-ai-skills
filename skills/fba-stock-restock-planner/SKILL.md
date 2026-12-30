@@ -193,6 +193,10 @@ multiplier. Build it only when the user says yes.
   {TargetCover} days (edit on Settings)".
 - **Restock Need (D)** becomes `=CEILING(C8*TargetCover/30,1)` - multiply before dividing, so
   floating-point noise can't round a whole number up (294/30*45 gives 442 instead of 441).
+  Restock Need is a target level for all your stock together (FBA, inbound and warehouse), not
+  the size of one shipment: when an ASIN runs out before the order lands, ordering the whole gap
+  leaves more than the safety stock on landing day (1 unit a day, nothing in stock, 30 + 15
+  days: 45 units, not 15).
 - **New columns after Status:**
   - K **Velocity / day** `=C8/30`
   - L **Days of Stock Left** `=IF(K8>0,H8/K8,"no sales")`
