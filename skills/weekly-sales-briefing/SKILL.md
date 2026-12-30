@@ -34,7 +34,9 @@ Generates a structured Amazon sales briefing for the selected seller from DataDo
   newest day is still filling), traffic (sessions / page views / buy box) runs **up to 3
   days behind** and can be revised for up to 30 days, and mid-window gaps still happen.
   Calendar windows off "today" therefore include partial days and fake a collapse. First
-  detect the last complete day and which days are actually present (workflow step 1). The **last complete day is the last day of
+  detect the last complete day and which days are actually present (workflow step 1). A low
+  day is not a missing day: at Christmas, or on a small account, sales can really be under
+  half of normal (step 0 says how to tell). The **last complete day is the last day of
   the longest recent contiguous run of present days** - not simply the latest present
   day. An isolated present day after a hole (e.g. one day of data after a 4-day gap) is
   not an anchor: anchoring there yields a 3/7 "this week" and a fake -58%. Then:
@@ -64,7 +66,7 @@ always-on default dataset, so there is no deprecation warning to carry into the 
 Key columns:
 
 - `amazon_profit_by_date`: date, currency, total_sales, total_units_sold, total_orders,
-  total_sessions
+  unshipped_sales, ordered_product_sales, total_sessions
 - `amazon_profit_by_sku_and_date`: date, child_asin, sku, product_name, total_sales,
   total_units_sold, total_orders (and sales_tax if the user wants ex-VAT)
 
@@ -81,15 +83,27 @@ First a **calibration pull** to find the real data days, then **three window exp
    days** (lag + 35 days - it must cover the 4-weeks-ago window too, which a 30-day pull
    misses), `groupBy: ["date", "currency"]` (account rows are per date *and* per currency;
    grouping on `date` alone would merge currencies), aggregations `sum(total_sales)`,
-   `sum(total_units_sold)`, `sum(total_orders)` and `max(total_sessions)` (account-level
+   `sum(total_units_sold)`, `sum(total_orders)`, `sum(unshipped_sales)`,
+   `sum(ordered_product_sales)` and `max(total_sessions)` (account-level
    rows are already one per date, so `max` just carries the day's value through),
-   `orderByColumn: date`, JSON, `limit: 100` (one row per day per currency, ~50 rows).
+   `orderByColumn: date`, JSON, `limit: 100` (one row per day per currency, ~50 rows). Drop
+   the rows with an empty `currency` first: they hold no sales and would pull the medians down.
    This table has no per-ASIN row count, so completeness is judged on the values:
    - **Sales-present day**: `total_sales` *and* `total_units_sold` at or above ~60% of
      their median over the span (relative, per account - never a fixed amount). Sales are
      shipped-order sales that run ~1 day behind, so expect the newest day (sometimes two)
-     to fall under the threshold - that is the normal lag, not an outage. A day under the
-     threshold inside the span is a gap. **Mandatory cross-check:** add `sum(unshipped_sales)`; a day where it exceeds ~10% of `total_sales + unshipped_sales` is still filling and is NOT complete even if it passes the 60% test (observed: a day at 74% of median sales with 18.5% unshipped flipped the week-over-week sign).
+     to fall under the threshold - that is the normal lag, not an outage.
+   - **Confirmed low day**: a day under the threshold is still present when Amazon's own
+     figure confirms it: `ordered_product_sales` is not empty and `total_sales +
+     unshipped_sales` is at least 90% of it. This keeps real low days (Christmas, any quiet
+     day of a small account) in the week. Observed on one account: 23-25 Dec ran at 30-48% of
+     median sales with every order there, and without this test the card showed a week that
+     ended 6 days too early. A day under the threshold that Amazon does not confirm is a gap.
+   - **Unshipped check (mandatory, for the last complete day):** a day where
+     `unshipped_sales` exceeds 10% of `total_sales + unshipped_sales` is still filling and
+     cannot be the last complete day, even if it passes a test above (observed: a day at 74%
+     of median sales with 18.5% unshipped flipped the week-over-week sign). Older days may be
+     above 10%, because some orders ship late; step 5 says when to disclose it.
    - **Traffic-present day**: judged **separately** - `total_sessions` at or above ~60% of
      its median. Traffic lags far more than sales (Amazon says up to 3 days; measured 11-13
      days behind on a UK account, with holes), so the traffic-present tail is whatever this
@@ -98,8 +112,9 @@ First a **calibration pull** to find the real data days, then **three window exp
      sales-only and anchors on sales presence; if you show any traffic or rate metric,
      compute it from traffic-present days only and say so in the card.
    - The **last complete day** = the last day of the **longest recent contiguous run** of
-     sales-present days. Walk back from the tail: skip any isolated present day that sits
-     after a hole and anchor on the run before it (e.g. present 08-30..09-20, hole
+     sales-present days (confirmed low days included) whose last day passes the unshipped
+     check. Walk back from the tail: skip any isolated present day that sits after a hole and
+     anchor on the run before it (e.g. present 08-30..09-20, hole
      09-21..09-24, isolated 09-25 -> anchor 09-20, not 09-25). Only if no 7-day contiguous
      run exists in range, fall back to the latest present day and label every window
      provisional. Anchor the windows below to the last complete day.
@@ -175,6 +190,12 @@ an under-counted last week fakes a boom just as a partial this week fakes a coll
 - **This week revenue**: sum of `total_sales` for this week
 - **vs last week**: absolute `{cur}` change + % change
 - **vs last month (same window)**: absolute `{cur}` change + % change
+
+**Orders not shipped yet** make this week look worse than it is. From the calibration rows,
+take this week's `unshipped_sales` as a share of its `total_sales + unshipped_sales`. Over 5%:
+add the line "{cur}{amount} ordered this week has not shipped yet and is not counted" to the
+card. Over 10%: also mark this week provisional, give the share as the reason, and leave out the
+drops section: products with late orders would fill it.
 
 If any window is provisional (< 7 present days), mark the affected KPI provisional and do
 NOT present a partial-week delta as a real move. If you show any rate metric (conversion /

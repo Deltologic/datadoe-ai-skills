@@ -94,11 +94,12 @@ under-counted prior window fakes a boom (every SKU reads as a riser). Guard both
 - **Normalize by effective days, not calendar days present.** A window's **effective
   days** = sum over its days of (ASINs reporting that day / median daily ASIN count),
   counted from the per-day rows of the window exports (step 4) - once for sales (ASINs
-  with a row) and once for traffic (ASINs with `total_sessions > 0`). Two windows are only
-  comparable when their effective days are ~equal: if they differ by **more than 0.3
-  days** on either count (a missing or half-loaded day on either side), the delta is an
-  artifact - re-pull/shift the windows or state that a window looks under-reported; do
-  NOT report the move as real.
+  with a row) and once for traffic (ASINs with `total_sessions > 0`). A day that Amazon's own
+  figures confirm counts as 1, however few ASINs it has (step 5): at Christmas fewer products
+  sell and fewer get visits. Two windows are only comparable when their effective days are
+  ~equal: if they differ by **more than 0.3 days** on either count (a missing or half-loaded
+  day on either side), the delta is an artifact - re-pull/shift the windows or state that a
+  window looks under-reported; do NOT report the move as real.
 - **Traffic completes later than sales - and per ASIN later than per account.**
   `total_sessions`, `total_page_views` and `avg_buybox_percentage` come from Amazon's
   Sales and Traffic report and may be delayed (Amazon says up to 3 days; measured from
@@ -115,7 +116,9 @@ under-counted prior window fakes a boom (every SKU reads as a riser). Guard both
   direction and *all* read as "traffic" (sessions up/down ~uniformly), that is almost
   always an incomplete window on one side, not a real catalog swing. A real move is
   concentrated in specific SKUs with mixed drivers (traffic here, buy-box there), not a
-  flat uniform shift everywhere.
+  flat uniform shift everywhere. The exception is a holiday or a season: when every day
+  of both windows is confirmed (step 5), the broad move is real. Report it as one, name the
+  holiday, and do not shift the windows.
 
 ## Configuration
 
@@ -126,7 +129,8 @@ under-counted prior window fakes a boom (every SKU reads as a riser). Guard both
   top-level `from` / `to` are mandatory on every export (a `date` filter does not
   replace them):
   - `amazon_profit_by_date` - "Profit by Date", account level, **one row per date and
-    currency**: `total_sales`, `total_units_sold`, `total_orders`, `total_sessions`.
+    currency**: `total_sales`, `total_units_sold`, `total_orders`, `total_sessions`, and the
+    columns that confirm a low day (step 3).
     Used only to calibrate completeness and find the window end (step 3).
   - `amazon_profit_by_sku_and_date` - "Profit by SKU & Date", **one row per SKU, child
     ASIN and date**: the outcome (`total_sales`, `total_units_sold`, `total_orders`) and
@@ -163,60 +167,78 @@ under-counted prior window fakes a boom (every SKU reads as a riser). Guard both
 3. **Calibrate completeness first - don't assume a lag.** `exports_create` once on
    `amazon_profit_by_date` over a wide span (~45 days - the traffic lag alone can eat two weeks) with `groupBy: ["date",
    "currency"]` (rows are per date *and* currency) and aggregations `sum(total_sales)` as
-   `sales`, `sum(total_units_sold)` as `units` and `max(total_sessions)` as `sessions`
+   `sales`, `sum(total_units_sold)` as `units`, `sum(unshipped_sales)` as `unshipped`,
+   `sum(ordered_product_sales)` as `ordered`, `max(total_sessions)` as `sessions`, and `max` of
+   `browser_sessions`, `mobile_sessions`, `asin_browser_sessions` and `asin_mobile_sessions`
+   as `acc_browser`, `acc_mobile`, `asin_browser` and `asin_mobile`
    (account-level rows are already one per date and currency, so `max` just carries the
    day's value through), `orderByColumn: date`, JSON, `limit: 100`. One call, one row per
-   day per currency (~23-30 rows each). This table is account level - there is no
-   per-ASIN row count here; the per-ASIN traffic count comes from the one probe export
-   below, and the per-day ASIN counts for effective days come free from the per-day window
+   day per currency. Drop the rows with an empty `currency`: they hold no sales and would
+   pull the medians down. This table is account level - there is no per-ASIN row count here;
+   the per-day ASIN counts for effective days come free from the per-day window
    exports in step 4. From the per-day values:
    - **Median daily sales, units and sessions** for the account over the span (leave the
      newest 3 days out of the medians), and a **full-day threshold = ~60% of each
      median** - relative and per-account, never a fixed amount.
+   - **Amazon confirms a day's sales** when `ordered` is not empty and `sales + unshipped` is
+     at least 90% of it.
    - **Sales-complete day** = a `date` whose `sales` *and* `units` are at or above their
-     threshold. Expect the newest day (sometimes two) to miss it - that is the normal
-     ~1-day shipped-sales lag, not an outage; a day under the threshold inside the span is
-     a hole. **Mandatory cross-check:** add `sum(unshipped_sales)`; a day where it exceeds ~10% of `total_sales + unshipped_sales` is still filling and is NOT complete even if it passes the 60% test (observed: a day at 74% of median sales with 18.5% unshipped flipped the week-over-week sign). Keep the per-day unshipped values - step 5 sums them per window.
+     threshold, or a low day whose sales Amazon confirms. Expect the newest day (sometimes two) to
+     miss it - that is the normal ~1-day shipped-sales lag, not an outage; a day under the
+     threshold inside the span that Amazon does not confirm is a hole. Observed on two
+     accounts: Christmas days ran at 27-56% of median sales with every order there, and
+     without the second test the scan ended 5-6 days too early.
+   - **Unshipped check (mandatory, for the window end):** a day where `unshipped` exceeds
+     10% of `sales + unshipped` is still filling and cannot be the window end, even if it is
+     sales-complete (observed: a day at 74% of median sales with 18.5% unshipped flipped the
+     week-over-week sign). Older days in the window may be above 10%: some orders ship late,
+     and step 5 reports them. Keep the per-day unshipped values - step 5 sums them per window.
    - **Traffic-complete day** - judged **separately** from sales, because traffic lags
      more than sales (measured from 2-3 to 8-13 days on one UK account, holes happen) and
-     is revised for up to 30; measure the tail, never assume it. Two tests, both needed:
-     - **Account level (necessary, not enough):** the day's `sessions` are at or above
-       their threshold.
-     - **Per ASIN (decides it):** per-ASIN traffic can trail the account total by a day or
-       more (observed: 5,433 account sessions on a day where **0** child ASINs had
-       sessions, against a median of ~1,390 per day - every product then read as a
-       traffic drop and every buy box fell ~15 points). Run one probe export on
-       `amazon_profit_by_sku_and_date` over the same span: `filters` `total_sessions > 0`
-       and `marketplace_country_code` = the scanned marketplace (the column holds the ISO
-       code - `GB` for the UK, not `UK`; an `in` filter with the value `GB,UK` works when
-       unsure). Without the marketplace filter, a seller whose marketplaces share most child
-       ASINs passes a day on another marketplace's traffic, and every product of the
-       scanned one reads as a traffic drop again. `groupBy: ["date"]`, aggregation
-       `countDistinct` on `child_asin` as
-       `asins_with_sessions`, `orderByColumn: date`, JSON, `limit: 100` (one row per day,
-       ~45 rows). A date with no ASIN traffic at all returns **no row** - count it as 0.
-       The day passes when its count is at least ~60% of the median daily count (the same
-       relative rule as sales; leave the newest 3 days out of the median).
-   - **Last complete day (window end)** = the latest date D such that D and the 6 days
-     before it are all sales-complete - i.e. the end of the latest contiguous complete
-     run. An isolated complete day after a hole is **not** an anchor (e.g. complete
-     08-30..09-20, hole 09-21..09-24, one day 09-25 -> window end 09-20, not 09-25). If
-     no 7-day contiguous run exists in the span, widen the span once; failing that,
+     is revised for up to 30; measure the tail, never assume it. Per-ASIN traffic can
+     trail the account total by a day or more (observed: 5,433 account sessions on a day
+     where **0** child ASINs had sessions, against a median of ~1,390 per day - every product
+     then read as a traffic drop and every buy box fell ~15 points), and the account total
+     can trail the per-ASIN traffic. Decide each day in this order:
+     1. `sessions` is empty or 0: **not complete**, whatever the other columns say.
+     2. `acc_browser + acc_mobile` is above 0 and `asin_browser + asin_mobile` is at least
+        98% of it: **complete**, however low the day is. Below 98%: **not complete**. On three
+        accounts the two sums were equal on every loaded day, Christmas included, and the
+        per-ASIN sum was 0 on a day whose per-ASIN traffic had not arrived.
+     3. Only when `acc_browser + acc_mobile` is empty or 0: `sessions` must be at or above
+        their threshold **and** the per-ASIN count must pass. For the count, run one probe
+        export on
+        `amazon_profit_by_sku_and_date` over the same span: `filters` `total_sessions > 0`
+        and `marketplace_country_code` = the scanned marketplace (the column holds the ISO
+        code - `GB` for the UK, not `UK`; an `in` filter with the value `GB,UK` works when
+        unsure). Without the marketplace filter, a seller whose marketplaces share most child
+        ASINs passes a day on another marketplace's traffic, and every product of the
+        scanned one reads as a traffic drop again. `groupBy: ["date"]`, aggregation
+        `countDistinct` on `child_asin` as `asins_with_sessions`, `orderByColumn: date`, JSON,
+        `limit: 100` (one row per day, ~45 rows). A date with no ASIN traffic at all returns
+        **no row** - count it as 0. The day passes when its count is at least ~60% of the
+        median daily count (the same relative rule as sales; leave the newest 3 days out of
+        the median).
+   - **Last complete day (window end)** = the latest date D that passes the unshipped check,
+     such that D and the 6 days before it are all sales-complete - i.e. the end of the latest
+     contiguous complete run. An isolated complete day after a hole is **not** an anchor
+     (e.g. complete 08-30..09-20, hole 09-21..09-24, one day 09-25 -> window end 09-20, not
+     09-25). If no 7-day contiguous run exists in the span, widen the span once; failing that,
      anchor to the latest complete day and flag the scan provisional.
-   - **Traffic window end** = the end of the latest contiguous run of days that pass
-     both traffic tests. When it is earlier than the sales window end, either end both
-     windows at the traffic end (one clean comparison; **the default whenever the user
-     asks for the drivers**) or keep the sales end and mark sessions / conversion /
-     buy-box for the days after the traffic end as **provisional** in the output. State
-     which you did.
-   - **Gap days** = any `date` inside a window below the threshold, including mid-window
-     holes, not only the lagging tail - flag and exclude them.
-   End both windows at the window end found above (the traffic window end when you report
-   drivers).
+   - **Window end with drivers** = the same rule, but D and the 6 days before it must be
+     traffic-complete as well as sales-complete. It is never later than the window end above.
+     When it is earlier, either end both windows there (one clean comparison; **the default
+     whenever the user asks for the drivers**) or keep the later end and mark sessions /
+     conversion / buy-box for the days that are not traffic-complete as **provisional** in the
+     output. State which you did.
+   - **Gap days** = any `date` inside a window that is not sales-complete, or, when you report
+     drivers, not traffic-complete, including mid-window holes, not only the lagging tail.
+     Flag them; step 5 says what to do. If you kept the later end, a day without traffic is
+     no gap: the sales change stands, and only the traffic figures are provisional.
 4. **Pull both windows per day and per ASIN** from `amazon_profit_by_sku_and_date`
    (CSV, `limit: 5000`, `from` / `to` mandatory), filtered to the scanned marketplace
-   (`marketplace_country_code`, as in the step-3 probe) so the per-day ASIN counts in step 5
-   are for one marketplace: `groupBy [date, child_asin,
+   (`marketplace_country_code`: the ISO code, `GB` for the UK, not `UK`) so the per-day ASIN
+   counts in step 5 are for one marketplace: `groupBy [date, child_asin,
    product_name]` (add `marketplace_country_code` or `currency` to `columns` + `groupBy`
    if you need them in the rows - they are not emitted otherwise) with aggregations `sum(total_sales)`,
    `sum(total_units_sold)`, `sum(total_orders)`, and **`max(total_sessions)`,
@@ -247,21 +269,31 @@ under-counted prior window fakes a boom (every SKU reads as a riser). Guard both
    a fallback when the ASIN has no page views at all in a window, and say so. Conversion =
    units / sessions; price = sales / units. Also count, per `date`, the distinct
    `child_asin` with a row (the sales ASIN count) and those with `total_sessions > 0` (the
-   traffic ASIN count) - step 5 needs both, and the traffic count re-checks the step-3
-   probe.
+   traffic ASIN count) - step 5 needs both.
 5. **Check both windows for completeness** (see the guard): compute each window's
    **effective days** twice - for sales, sum over its days of (day's sales ASIN count /
    median daily sales ASIN count across both windows); for traffic, the same with the
-   traffic ASIN count (ASINs with `total_sessions > 0`). If the two windows' effective
-   days differ by **more than 0.3 days** on either count, or either has gap days, the
-   comparison is apples-to-oranges - do not report the delta as real (observed: rows gave
-   6.75 vs 7.03 effective days, which looked fine, while ASINs with traffic gave 6.01 vs
-   7.01 - the recent window's last day had no per-ASIN traffic at all).
+   traffic ASIN count (ASINs with `total_sessions > 0`).
+   **Confirmed days count as exactly 1**, busy or quiet, instead of the ASIN ratio. A day is
+   confirmed when both are true:
+   - Step 3: Amazon confirms the day's sales (for the sales count), or point 2 of the traffic
+     test makes it complete (for the traffic count).
+   - The step-4 rows of the day add up to the daily table within 1%: their sales to `sales`
+     (sales count), their sessions to `asin_browser + asin_mobile` (traffic count). Rows that do
+     not add up mean an export that was cut or covers more than one marketplace: fix it and
+     pull it again first.
+
+   Observed: by ASIN ratio a Christmas week read 6.1 vs 7.2 effective days, although all 14
+   days were complete and the rows added up to the cent.
+   If the two windows' effective days differ by **more than 0.3 days** on either count, or
+   either has gap days, the comparison is apples-to-oranges - do not report the delta as real
+   (observed: rows gave 6.75 vs 7.03 effective days, which looked fine, while ASINs with
+   traffic gave 6.01 vs 7.01 - the recent window's last day had no per-ASIN traffic at all).
    **Shift rule:** move both windows back, keeping them adjacent and equal, so the recent
-   window ends on the last day of the latest contiguous complete run from step 3 -
-   sales-complete, and traffic-complete per ASIN when you report drivers (e.g.
+   window ends on the window end from step 3 (the one with drivers when you report them; e.g.
    09-19..09-25 vs 09-12..09-18 at 2.9 vs 6.9 effective days -> 09-14..09-20 vs
-   09-07..09-13 at 6.9 vs 6.9), re-pull step 4 and recompute. Report the shift in the
+   09-07..09-13 at 6.9 vs 6.9). If the prior window then still holds a gap day, move both back
+   further, until all 14 days are complete. Re-pull step 4 and recompute. Report the shift in the
    output header ("windows shifted back to end {date}: later days incomplete"). Only if
    no complete pair exists, flag the scan provisional and say which window is
    under-reported.
@@ -283,7 +315,7 @@ under-counted prior window fakes a boom (every SKU reads as a riser). Guard both
 ```
 Sales Movers - {marketplace} - {recent window} vs {prior window}   (ends {last complete day}; both windows complete)
 {if shifted: "Windows shifted back to end {date} - data after it is incomplete (lag {n} days)."}
-{if the recent window includes days after the traffic window end: "Sessions / conversion / buy-box for {dates} are provisional - Amazon traffic data lags sales by {n} days here and may be revised."}
+{if the recent window includes days that are not traffic-complete: "Sessions / conversion / buy-box for {dates} are provisional - Amazon traffic data lags sales by {n} days here and may be revised."}
 Net catalog change: {cur}{delta} ({pct}%)   ·   concentrated in {k} products / broad
 {if recent-window unshipped exceeds the prior window's by > 0.5% of recent sales: "{cur}{X} more is still unshipped in the recent window; if it ships, the net change is about {cur}{Y}."}
 
@@ -327,10 +359,12 @@ SKU's delta.
 - Did I detect the last complete day dynamically (not assume a fixed lag), anchor at the
   end of a contiguous complete run, and check BOTH windows for completeness / equal
   effective days before trusting the delta - shifting both back and reporting it if not?
+- Did I check every low day against Amazon's own figures before calling it a hole, and report
+  a confirmed holiday dip as real?
 - Did I take `max()`, not `sum()`, for sessions / page views / buy box when grouping SKU
   rows to the ASIN, and compute conversion as units / sessions (there is no rate column)?
 - Did I judge traffic completeness separately from sales and per ASIN, not only at account
-  level (measuring the lag, not assuming it), end the windows at the per-ASIN traffic end
+  level (measuring the lag, not assuming it), end the windows at the window end with drivers
   when reporting drivers, and compare traffic effective days within 0.3 days?
 - Did I add the unshipped carry-over line when the recent window has more than 0.5% of
   its sales still waiting to ship compared with the prior window?
@@ -348,7 +382,8 @@ SKU's delta.
   (that's pricing/competitor).
 - Summing sales across marketplaces/currencies into one number.
 - Reacting to a single SKU's noise instead of the ranked, material movers.
-- Reporting a broad, uniform, all-traffic move (either direction) as real - that is an
+- Reporting a broad, uniform, all-traffic move (either direction) as real without checking
+  the days - unless every day is confirmed (a holiday or a season, step 5), that is an
   incomplete window on one side; shift both windows back to the end of the latest
   contiguous complete run and re-pull, or flag it - don't cry wolf.
 - Anchoring the windows to an isolated complete day that sits after a hole (a 3/7 recent
@@ -362,7 +397,7 @@ SKU's delta.
   measured 2-3 to 8-13 days, and per-ASIN traffic a day or more after the account total.
 - Trusting the account-level `total_sessions` alone for the traffic end - it can be full
   on a day when no child ASIN has sessions yet, and every product then reads as a traffic
-  drop. Count the ASINs with sessions per day.
+  drop. Compare the per-ASIN sessions with the account's (step 3).
 - Averaging buy box without page-view weights - ASIN-days with no traffic data carry a
   buy box of 0 and pull every SKU down.
 - Calling a buy-box/conversion rise from ~0 an organic win when it's back-in-stock, or
